@@ -60,11 +60,14 @@
           <span id="offline-indicator-text">Online</span>
         </div>
         <div class="user-badge">
-          <div class="user-avatar" id="sidebar-user-avatar">U</div>
-          <div class="user-meta">
-            <div id="sidebar-user-name" class="user-name">Listener</div>
-            <button id="btn-logout" class="link-btn">Sign out</button>
-          </div>
+          <button class="user-profile-button" type="button" data-nav="settings" aria-label="Open profile and settings">
+            <div class="user-avatar" id="sidebar-user-avatar">U</div>
+            <div class="user-meta">
+              <div id="sidebar-user-name" class="user-name">Listener</div>
+              <span class="profile-action-label">Profile & Settings</span>
+            </div>
+          </button>
+          <button id="btn-logout" class="link-btn">Sign out</button>
         </div>
       </div>
     </aside>
@@ -133,6 +136,7 @@
       <button class="mob-nav-btn" data-nav="player"><span>▶</span><small>Listen</small></button>
       <button class="mob-nav-btn" data-nav="deep-dive"><span>❖</span><small>Deep Dive</small></button>
       <button class="mob-nav-btn" data-nav="my-podcasts"><span>♫</span><small>Library</small></button>
+      <button class="mob-nav-btn" data-nav="settings"><span>👤</span><small>Profile</small></button>
     </nav>
   </div>
 

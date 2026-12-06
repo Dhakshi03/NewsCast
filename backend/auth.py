@@ -1,10 +1,13 @@
 from functools import wraps
+import secrets
+
 from flask import Blueprint, current_app, g, jsonify, request, session
+from sqlalchemy.exc import IntegrityError
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from backend.extensions import db
-from backend.models import User, UserPreference
+from backend.models import GoogleIdentity, User, UserPreference
 
 auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
 
@@ -52,6 +55,99 @@ def login_required(fn):
         return fn(*args, **kwargs)
 
     return wrapper
+
+
+@auth_bp.route("/google/config", methods=["GET"])
+def google_config():
+    return jsonify({"client_id": current_app.config.get("GOOGLE_CLIENT_ID", "")})
+
+
+@auth_bp.route("/google", methods=["POST"])
+def google_login():
+    client_id = current_app.config.get("GOOGLE_CLIENT_ID", "")
+    if not client_id:
+        return jsonify({"error": "Google sign-in is not configured"}), 503
+
+    data = request.get_json(silent=True)
+    credential = data.get("credential") if isinstance(data, dict) else None
+    if not isinstance(credential, str) or not credential.strip():
+        return jsonify({"error": "Google sign-in could not be verified"}), 401
+
+    try:
+        from google.auth.transport import requests as google_requests
+        from google.oauth2 import id_token
+
+        claims = id_token.verify_oauth2_token(
+            credential.strip(), google_requests.Request(), client_id
+        )
+    except Exception:
+        return jsonify({"error": "Google sign-in could not be verified"}), 401
+
+    google_sub = claims.get("sub")
+    email = claims.get("email")
+    if not isinstance(google_sub, str) or not google_sub.strip():
+        return jsonify({"error": "Google sign-in could not be verified"}), 401
+    if not isinstance(email, str) or not email.strip() or claims.get("email_verified") is not True:
+        return jsonify({"error": "Google sign-in requires a verified email"}), 401
+
+    google_sub = google_sub.strip()
+    email = email.strip().lower()
+    name = (claims.get("name") or email.split("@", 1)[0]).strip()[:120]
+
+    identity = GoogleIdentity.query.filter_by(google_sub=google_sub).first()
+    user = identity.user if identity else User.query.filter_by(email=email).first()
+
+    if user:
+        linked_identity = GoogleIdentity.query.filter_by(user_id=user.id).first()
+        if linked_identity and linked_identity.google_sub != google_sub:
+            return jsonify({"error": "This account uses a different Google sign-in"}), 409
+    else:
+        user = User(
+            name=name or email.split("@", 1)[0],
+            email=email,
+            password_hash=generate_password_hash(secrets.token_urlsafe(48)),
+            onboarding_completed=False,
+        )
+        db.session.add(user)
+        db.session.flush()
+        db.session.add(
+            UserPreference(
+                user_id=user.id,
+                preferred_voice=current_app.config.get("TTS_DEFAULT_VOICE", "en-US-AndrewNeural"),
+            )
+        )
+
+    if not identity:
+        db.session.add(GoogleIdentity(google_sub=google_sub, user_id=user.id))
+
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        identity = GoogleIdentity.query.filter_by(google_sub=google_sub).first()
+        if identity:
+            user = identity.user
+        else:
+            user = User.query.filter_by(email=email).first()
+            if not user:
+                return jsonify({"error": "Google sign-in could not be completed. Please retry."}), 503
+            linked_identity = GoogleIdentity.query.filter_by(user_id=user.id).first()
+            if linked_identity:
+                return jsonify({"error": "This account uses a different Google sign-in"}), 409
+            db.session.add(GoogleIdentity(google_sub=google_sub, user_id=user.id))
+            try:
+                db.session.commit()
+            except IntegrityError:
+                db.session.rollback()
+                identity = GoogleIdentity.query.filter_by(google_sub=google_sub).first()
+                if not identity:
+                    return jsonify({"error": "Google sign-in could not be completed. Please retry."}), 503
+                user = identity.user
+
+    session.clear()
+    session["user_id"] = user.id
+    session.permanent = True
+    return jsonify({"user": user.to_dict(), "token": generate_auth_token(user.id)})
 
 
 @auth_bp.route("/register", methods=["POST"])

@@ -1,11 +1,34 @@
+const AUTH_TOKEN_KEY = "newscast_auth_token";
+
+export function setAuthToken(token) {
+  try {
+    if (token) sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    else sessionStorage.removeItem(AUTH_TOKEN_KEY);
+  } catch (_) {}
+}
+
+export function clearAuthToken() {
+  setAuthToken("");
+}
+
+function getAuthToken() {
+  try {
+    return sessionStorage.getItem(AUTH_TOKEN_KEY) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
 export async function apiRequest(url, options = {}) {
+  const headers = {
+    ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken()}` } : {}),
+    ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
+    ...(options.headers || {}),
+  };
   const opts = {
     credentials: "same-origin",
-    headers: {
-      ...(options.body && !(options.body instanceof FormData) ? { "Content-Type": "application/json" } : {}),
-      ...(options.headers || {}),
-    },
     ...options,
+    headers,
   };
 
   const resp = await fetch(url, opts);
@@ -29,7 +52,11 @@ export async function apiRequest(url, options = {}) {
 }
 
 export async function fetchAudioBlob(url) {
-  const resp = await fetch(url, { credentials: "same-origin" });
+  const token = getAuthToken();
+  const resp = await fetch(url, {
+    credentials: "same-origin",
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
   if (!resp.ok) {
     throw new Error(`Failed to download audio (${resp.status})`);
   }

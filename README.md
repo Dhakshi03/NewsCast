@@ -28,6 +28,7 @@ Newscast transforms daily multi-source news into personalised audio podcasts wit
 |---|---|---|
 | `FLASK_SECRET_KEY` | Yes (prod) | Secret key for Flask session cookies & auth tokens |
 | `DATABASE_URL` | No | Defaults to `sqlite:///newscast.db` in `instance/` |
+| `GOOGLE_CLIENT_ID` | No | Google Identity Services Web client ID; enables Google sign-in when set |
 | `LLM_PROVIDER` | No | `gemini` (default), `openai`, `groq`, `openrouter`, or custom |
 | `LLM_API_KEY` | Recommended | API key for generative scripts, summaries, Q&A, and deep dives (never exposed to frontend). If unset, uses built-in deterministic source-grounded synthesis. |
 | `LLM_MODEL` | No | Model name (e.g., `gemini-2.5-flash`, `gpt-4o-mini`, `llama-3.3-70b-versatile`) |
@@ -44,6 +45,15 @@ Newscast transforms daily multi-source news into personalised audio podcasts wit
    ```
 4. Open `http://127.0.0.1:5000` in your browser.
 
+### Google Sign-In Setup
+
+1. In Google Cloud Console, configure the OAuth consent screen and create an OAuth client ID with application type **Web application**.
+2. Add `http://localhost:5000` to **Authorized JavaScript origins** for local development and `https://newscast-flame.vercel.app` for production.
+3. Set the resulting client ID as `GOOGLE_CLIENT_ID` in your local `.env` or the Vercel project's Production environment (and Preview if you use preview deployments). The client ID is public; this sign-in flow does not use a client secret.
+4. Restart the local app or redeploy Vercel. The Google button appears on the sign-in page only when this variable is configured.
+
+Google-only accounts sign in through Google. Password setup, password recovery, and unlinking Google accounts are not included.
+
 ## Deploying to Vercel (for Phone & Real-Time Access)
 
 Newscast includes [vercel.json](vercel.json) and [api/index.py](api/index.py) configured for Python Serverless deployment (`maxDuration: 60` seconds) with automatic serverless synchronous generation and `/tmp` writable paths when `VERCEL` is set:
@@ -51,6 +61,7 @@ Newscast includes [vercel.json](vercel.json) and [api/index.py](api/index.py) co
 1. Push the project to GitHub (make sure `.env` stays gitignored).
 2. Import the repository in **Vercel** and add your Environment Variables in Vercel Project Settings:
    - `FLASK_SECRET_KEY` (strong random string)
+   - `GOOGLE_CLIENT_ID` (optional; configure as described above to enable Google sign-in)
    - `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`
    - Optional: `NEWSAPI_KEY`, `GNEWS_API_KEY`
    - Optional (recommended for persistent accounts across serverless cold starts): `DATABASE_URL` pointing to a Postgres database (e.g. Neon or Supabase). Note: if using Postgres, add `psycopg2-binary==2.9.10` to `requirements.txt`. Without `DATABASE_URL`, Vercel uses `/tmp/newscast.db` while your generated podcasts are still saved permanently on your phone browser via IndexedDB + OPFS.

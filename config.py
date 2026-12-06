@@ -30,6 +30,7 @@ def _resolve_audio_dir() -> Path:
 
 class Config:
     SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-newscast-secret-key-change-me")
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
     SQLALCHEMY_DATABASE_URI = _resolve_database_url()
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 

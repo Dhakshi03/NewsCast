@@ -17,6 +17,7 @@ class User(db.Model):
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
 
     preference = db.relationship("UserPreference", backref="user", uselist=False, cascade="all, delete-orphan")
+    google_identity = db.relationship("GoogleIdentity", back_populates="user", uselist=False, cascade="all, delete-orphan")
     podcasts = db.relationship("Podcast", backref="user", lazy=True, cascade="all, delete-orphan")
     deep_dives = db.relationship("DeepDiveSession", backref="user", lazy=True, cascade="all, delete-orphan")
     conversations = db.relationship("AssistantConversation", backref="user", lazy=True, cascade="all, delete-orphan")
@@ -29,6 +30,15 @@ class User(db.Model):
             "onboarding_completed": self.onboarding_completed,
             "created_at": self.created_at.isoformat() if self.created_at else None,
         }
+
+
+class GoogleIdentity(db.Model):
+    __tablename__ = "google_identities"
+
+    id = db.Column(db.Integer, primary_key=True)
+    google_sub = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, unique=True)
+    user = db.relationship("User", back_populates="google_identity")
 
 
 class UserPreference(db.Model):

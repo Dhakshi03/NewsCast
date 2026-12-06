@@ -1,4 +1,4 @@
-import { apiRequest, escapeHtml, fetchAudioBlob, formatTime, showToast } from "./api.js";
+import { apiRequest, clearAuthToken, escapeHtml, fetchAudioBlob, formatTime, setAuthToken, showToast } from "./api.js";
 import { bindMiniPlayerEvents, player } from "./audio_player.js";
 import { AssistantPanelController } from "./assistant_panel.js";
 import { CardDeckController } from "./card_deck.js";
@@ -17,6 +17,7 @@ const appState = {
   playerUnsub: null,
   previewAudio: new Audio(),
 };
+let googleIdentityScriptPromise = null;
 
 /* ==================== GLOBAL BACKGROUND GENERATION MANAGER ==================== */
 const generationManager = {
@@ -353,6 +354,11 @@ function renderLanding(container) {
           <div id="auth-error" style="color:var(--danger); font-size:0.85rem; margin-bottom:0.75rem;"></div>
           <button id="auth-submit-btn" type="submit" class="btn btn-primary" style="width:100%;">Sign In to Newscast</button>
         </form>
+        <div id="google-auth-section" class="google-auth-section hidden">
+          <div class="auth-divider"><span>OR</span></div>
+          <div id="google-signin-button"></div>
+          <div id="google-auth-error" class="google-auth-error" role="alert"></div>
+        </div>
       </div>
     </div>
   `;
@@ -388,18 +394,90 @@ function renderLanding(container) {
       const endpoint = mode === "login" ? "/api/auth/login" : "/api/auth/register";
       const body = mode === "login" ? { email, password } : { name, email, password };
       const res = await apiRequest(endpoint, { method: "POST", body: JSON.stringify(body) });
-      appState.user = res.user;
-      await loadPreferences();
-      if (!appState.user.onboarding_completed) {
-        await navigate("onboarding");
-      } else {
-        await navigate("dashboard");
-      }
+      await completeAuthentication(res.user, res.token);
     } catch (err) {
       errEl.textContent = err.message;
       submitBtn.disabled = false;
     }
   });
+
+  setupGoogleSignIn(container);
+}
+
+async function completeAuthentication(user, token) {
+  setAuthToken(token);
+  appState.user = user;
+  await loadPreferences();
+  if (!appState.user.onboarding_completed) {
+    await navigate("onboarding");
+  } else {
+    await navigate("dashboard");
+  }
+}
+
+function loadGoogleIdentityServices() {
+  if (window.google?.accounts?.id) return Promise.resolve();
+  if (!googleIdentityScriptPromise) {
+    googleIdentityScriptPromise = new Promise((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = "https://accounts.google.com/gsi/client";
+      script.async = true;
+      script.defer = true;
+      script.onload = resolve;
+      script.onerror = () => {
+        googleIdentityScriptPromise = null;
+        reject(new Error("Google sign-in could not be loaded. Please use email and password."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return googleIdentityScriptPromise;
+}
+
+async function setupGoogleSignIn(container) {
+  const section = container.querySelector("#google-auth-section");
+  const button = container.querySelector("#google-signin-button");
+  const error = container.querySelector("#google-auth-error");
+  try {
+    const config = await apiRequest("/api/auth/google/config");
+    if (!config.client_id) return;
+
+    await loadGoogleIdentityServices();
+    if (!container.contains(section) || !window.google?.accounts?.id) return;
+
+    section.classList.remove("hidden");
+    window.google.accounts.id.initialize({
+      client_id: config.client_id,
+      callback: async (response) => {
+        error.textContent = "";
+        if (!response?.credential) {
+          error.textContent = "Google sign-in could not be verified. Please try again.";
+          return;
+        }
+        try {
+          const result = await apiRequest("/api/auth/google", {
+            method: "POST",
+            body: JSON.stringify({ credential: response.credential }),
+          });
+          await completeAuthentication(result.user, result.token);
+        } catch (err) {
+          error.textContent = err.message || "Google sign-in failed. Please try again.";
+        }
+      },
+    });
+    window.google.accounts.id.renderButton(button, {
+      theme: "outline",
+      size: "large",
+      text: "continue_with",
+      shape: "rectangular",
+      width: Math.min(360, Math.max(220, Math.floor(section.clientWidth))),
+    });
+  } catch (err) {
+    if (err.message?.includes("Google sign-in could not be loaded")) {
+      section.classList.remove("hidden");
+      error.textContent = err.message;
+    }
+  }
 }
 
 async function loadPreferences() {
@@ -1525,7 +1603,20 @@ async function renderDiscoverNewsView(container) {
 /* ==================== 11. SETTINGS & STORAGE ==================== */
 async function renderSettingsView(container) {
   container.innerHTML = `
-    <div id="settings-prefs-slot"></div>
+    <div class="page-header">
+      <div>
+        <h1>Profile & Settings</h1>
+        <p class="page-subtitle">Your Newscast account and preferences.</p>
+      </div>
+    </div>
+    <section class="card profile-summary-card" aria-label="Account profile">
+      <div class="user-avatar">${escapeHtml((appState.user?.name || "U")[0].toUpperCase())}</div>
+      <div>
+        <h2>${escapeHtml(appState.user?.name || "Listener")}</h2>
+        <p>${escapeHtml(appState.user?.email || "")}</p>
+      </div>
+    </section>
+    <div id="settings-prefs-slot" style="margin-top:1.25rem;"></div>
     <div id="settings-storage-slot" style="margin-top:1.5rem;"></div>
   `;
   renderPreferencesFormView(container.querySelector("#settings-prefs-slot"), { isOnboarding: false });
@@ -1562,6 +1653,7 @@ async function initApp() {
     try {
       await apiRequest("/api/auth/logout", { method: "POST" });
     } catch (_) {}
+    clearAuthToken();
     player.pause();
     generationManager.dismiss();
     appState.user = null;
@@ -1594,7 +1686,8 @@ async function initApp() {
     } else {
       await navigate("dashboard");
     }
-  } catch (_) {
+  } catch (err) {
+    if (err.status === 401) clearAuthToken();
     // Offline fallback: allow browsing local podcasts even if /api/auth/me fails offline
     const localPods = await listLocalPodcasts();
     if (!navigator.onLine && localPods.length) {
