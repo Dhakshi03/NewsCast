@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.env
+instance/
+*.db
+*.sqlite
+audio_cache/
+.pytest_cache/
+tests/

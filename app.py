@@ -1,0 +1,84 @@
+import os
+from pathlib import Path
+from flask import Flask, jsonify, render_template, send_from_directory
+
+from config import Config
+from backend.extensions import db
+from backend.auth import auth_bp
+from backend.preferences import preferences_bp
+from backend.routes.news import news_bp
+from backend.routes.podcasts import podcasts_bp
+from backend.routes.deep_dives import deep_dives_bp
+from backend.routes.assistant import assistant_bp
+
+
+def create_app(test_config: dict | None = None) -> Flask:
+    instance_path = None
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        instance_path = "/tmp/newscast-instance"
+
+    app = Flask(
+        __name__,
+        template_folder="templates",
+        static_folder="static",
+        instance_path=instance_path,
+    )
+    app.config.from_object(Config)
+
+    if test_config:
+        app.config.update(test_config)
+
+    try:
+        Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    Path(app.config["AUDIO_CACHE_DIR"]).mkdir(parents=True, exist_ok=True)
+
+    db.init_app(app)
+
+    app.register_blueprint(auth_bp)
+    app.register_blueprint(preferences_bp)
+    app.register_blueprint(news_bp)
+    app.register_blueprint(podcasts_bp)
+    app.register_blueprint(deep_dives_bp)
+    app.register_blueprint(assistant_bp)
+
+    with app.app_context():
+        import backend.models  # noqa: F401
+        db.create_all()
+
+    @app.route("/api/health", methods=["GET"])
+    def health():
+        return jsonify(
+            {
+                "status": "ok",
+                "llm_configured": bool(os.getenv("LLM_API_KEY", "").strip()),
+                "llm_provider": os.getenv("LLM_PROVIDER", "gemini"),
+            }
+        )
+
+    @app.route("/sw.js")
+    def service_worker():
+        resp = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+        resp.headers["Service-Worker-Allowed"] = "/"
+        return resp
+
+    @app.route("/manifest.json")
+    def manifest():
+        return send_from_directory(app.static_folder, "manifest.json", mimetype="application/manifest+json")
+
+    @app.route("/", defaults={"path": ""})
+    @app.route("/<path:path>")
+    def serve_spa(path):
+        if path.startswith("api/"):
+            return jsonify({"error": "Endpoint not found"}), 404
+        return render_template("index.html")
+
+    return app
+
+
+if __name__ == "__main__":
+    application = create_app()
+    port = int(os.getenv("PORT", "5000"))
+    application.run(host="127.0.0.1", port=port, debug=False)
+

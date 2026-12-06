@@ -1,0 +1,322 @@
+import { apiRequest, fetchAudioBlob, formatTime, showToast } from "./api.js";
+import {
+  getLocalAudioObjectUrl,
+  getLocalPodcast,
+  savePodcastLocally,
+  updateLocalPlaybackState,
+} from "./local_storage.js";
+
+class SharedAudioPlayer {
+  constructor() {
+    this.audio = new Audio();
+    this.audio.preload = "auto";
+    this.podcast = null;
+    this.objectUrl = null;
+    this.activeSegmentIndex = 0;
+    this.activeSentenceIndex = -1;
+    this.listeners = new Set();
+    this.lastSyncAt = 0;
+
+    this.audio.addEventListener("timeupdate", () => this._onTimeUpdate());
+    this.audio.addEventListener("play", () => this._notify("playstate"));
+    this.audio.addEventListener("pause", () => {
+      this._persistProgress(true);
+      this._notify("playstate");
+    });
+    this.audio.addEventListener("ended", () => {
+      this._persistProgress(true, true);
+      this._notify("ended");
+    });
+    this.audio.addEventListener("loadedmetadata", () => this._notify("loaded"));
+    this.audio.addEventListener("ratechange", () => this._notify("rate"));
+    this.audio.addEventListener("error", () => {
+      const fallbackUrl = this.podcast?.audio_url;
+      if (fallbackUrl && this.audio.src && this.audio.src.startsWith("blob:")) {
+        console.warn("Blob playback failed, falling back to server stream:", this.audio.error);
+        this.audio.src = fallbackUrl;
+        this.audio.load();
+      } else if (this.audio.error) {
+        showToast("Audio playback error. Try reloading the episode.");
+      }
+    });
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  _notify(event = "update") {
+    const state = this.getState();
+    this._updateMiniPlayer(state);
+    for (const fn of this.listeners) {
+      try {
+        fn(event, state);
+      } catch (err) {
+        console.error("Audio listener error:", err);
+      }
+    }
+  }
+
+  getState() {
+    const segments = this.podcast?.segments || [];
+    const sentences = this.podcast?.sentences || [];
+    return {
+      podcast: this.podcast,
+      isPlaying: !this.audio.paused && !this.audio.ended,
+      currentTime: this.audio.currentTime || 0,
+      duration: this.audio.duration || this.podcast?.actual_duration_seconds || 0,
+      playbackRate: this.audio.playbackRate || 1.0,
+      activeSegmentIndex: this.activeSegmentIndex,
+      activeSegment: segments[this.activeSegmentIndex] || null,
+      activeSentenceIndex: this.activeSentenceIndex,
+      activeSentence: sentences[this.activeSentenceIndex] || null,
+    };
+  }
+
+  async loadPodcast(podcastOrId, autoPlay = true) {
+    let data = typeof podcastOrId === "object" ? podcastOrId : null;
+    const pid = typeof podcastOrId === "object" ? podcastOrId.id : Number(podcastOrId);
+
+    // 1. Always try local IndexedDB/OPFS first!
+    let localRec = await getLocalPodcast(pid);
+    if (!data && localRec) {
+      data = localRec;
+    }
+
+    // 2. If not complete locally and online, fetch metadata from API
+    if ((!data || !data.segments || data.segments.length === 0) && navigator.onLine) {
+      const res = await apiRequest(`/api/podcasts/${pid}`);
+      data = res.podcast;
+    }
+
+    if (!data) {
+      throw new Error("Episode not found locally or on server");
+    }
+
+    if (this.objectUrl) {
+      URL.revokeObjectURL(this.objectUrl);
+      this.objectUrl = null;
+    }
+
+    let localAudioUrl = await getLocalAudioObjectUrl(pid);
+    if (!localAudioUrl && navigator.onLine && data.audio_url) {
+      try {
+        const blob = await fetchAudioBlob(data.audio_url);
+        localRec = await savePodcastLocally(data, blob);
+        data = localRec;
+        localAudioUrl = await getLocalAudioObjectUrl(pid);
+      } catch (err) {
+        console.warn("Could not cache audio locally, falling back to stream:", err);
+      }
+    } else if (localAudioUrl && !localRec?.segments?.length && data.segments?.length) {
+      await savePodcastLocally(data, null);
+    }
+
+    this.podcast = data;
+    const chosenSrc = localAudioUrl || data.audio_url;
+    if (!chosenSrc) {
+      throw new Error(
+        data.status && data.status !== "completed"
+          ? `Episode is currently "${data.status}". Wait for completion or generate a new briefing.`
+          : "No audio source found for this episode."
+      );
+    }
+    this.objectUrl = localAudioUrl || null;
+    this.audio.src = chosenSrc;
+    this.audio.load();
+
+    const resumePos = localRec?.playback_position || 0;
+    const savedSpeed = localRec?.playback_speed || 1.0;
+
+    this.audio.playbackRate = savedSpeed;
+    this.activeSegmentIndex = 0;
+    this.activeSentenceIndex = -1;
+
+    await new Promise((resolve) => {
+      const onReady = () => {
+        this.audio.removeEventListener("loadedmetadata", onReady);
+        if (resumePos > 1 && resumePos < (this.audio.duration || 99999) - 2) {
+          this.audio.currentTime = resumePos;
+        }
+        resolve();
+      };
+      this.audio.addEventListener("loadedmetadata", onReady);
+      setTimeout(resolve, 1200);
+    });
+
+    this._syncIndicesForTime(this.audio.currentTime || 0);
+    this._notify("loaded");
+
+    if (autoPlay) {
+      try {
+        await this.audio.play();
+      } catch (err) {
+        showToast("Click Play to start audio playback");
+      }
+    }
+    return this.podcast;
+  }
+
+  play() {
+    if (!this.podcast) return;
+    if ((!this.audio.src || this.audio.error) && this.podcast.audio_url) {
+      this.audio.src = this.podcast.audio_url;
+      this.audio.load();
+    }
+    return this.audio.play().catch((err) => {
+      console.error("Audio play() failed:", err);
+      showToast(`Playback blocked or failed: ${err?.message || "click Play again"}`);
+    });
+  }
+
+  pause() {
+    this.audio.pause();
+  }
+
+  togglePlay() {
+    if (!this.podcast) return;
+    if (this.audio.paused) {
+      this.play();
+    } else {
+      this.pause();
+    }
+  }
+
+  seek(seconds) {
+    if (!this.podcast) return;
+    const dur = this.audio.duration || this.podcast.actual_duration_seconds || 0;
+    const target = Math.max(0, Math.min(dur || seconds, seconds));
+    this.audio.currentTime = target;
+    this._syncIndicesForTime(target);
+    this._notify("seek");
+  }
+
+  seekRelative(deltaSeconds) {
+    this.seek((this.audio.currentTime || 0) + deltaSeconds);
+  }
+
+  setSpeed(rate) {
+    const r = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+    this.audio.playbackRate = r;
+    this._persistProgress(true);
+    this._notify("rate");
+  }
+
+  nextStory() {
+    const segs = this.podcast?.segments || [];
+    if (!segs.length) return;
+    const nextIdx = Math.min(segs.length - 1, this.activeSegmentIndex + 1);
+    this.seek(segs[nextIdx].start_time || 0);
+  }
+
+  prevStory() {
+    const segs = this.podcast?.segments || [];
+    if (!segs.length) return;
+    const curSeg = segs[this.activeSegmentIndex];
+    if (curSeg && this.audio.currentTime - curSeg.start_time > 4) {
+      this.seek(curSeg.start_time);
+    } else {
+      const prevIdx = Math.max(0, this.activeSegmentIndex - 1);
+      this.seek(segs[prevIdx].start_time || 0);
+    }
+  }
+
+  repeatCurrentStory() {
+    const segs = this.podcast?.segments || [];
+    const curSeg = segs[this.activeSegmentIndex];
+    if (curSeg) {
+      this.seek(curSeg.start_time || 0);
+      this.play();
+    }
+  }
+
+  _syncIndicesForTime(t) {
+    const segs = this.podcast?.segments || [];
+    for (let i = 0; i < segs.length; i++) {
+      if (t >= segs[i].start_time && (t < segs[i].end_time || i === segs.length - 1)) {
+        this.activeSegmentIndex = i;
+        break;
+      }
+    }
+
+    const sents = this.podcast?.sentences || [];
+    let foundSent = -1;
+    for (let i = 0; i < sents.length; i++) {
+      if (t >= sents[i].start_time && t <= sents[i].end_time) {
+        foundSent = i;
+        break;
+      }
+    }
+    if (foundSent === -1 && sents.length) {
+      for (let i = sents.length - 1; i >= 0; i--) {
+        if (t >= sents[i].start_time) {
+          foundSent = i;
+          break;
+        }
+      }
+    }
+    this.activeSentenceIndex = foundSent;
+  }
+
+  _onTimeUpdate() {
+    const prevSeg = this.activeSegmentIndex;
+    const prevSent = this.activeSentenceIndex;
+    this._syncIndicesForTime(this.audio.currentTime || 0);
+    this._persistProgress(false);
+    if (prevSeg !== this.activeSegmentIndex) {
+      this._notify("segmentchange");
+    } else if (prevSent !== this.activeSentenceIndex) {
+      this._notify("sentencechange");
+    } else {
+      this._notify("timeupdate");
+    }
+  }
+
+  _persistProgress(force = false, completed = false) {
+    if (!this.podcast) return;
+    const now = Date.now();
+    if (!force && now - this.lastSyncAt < 3500) return;
+    this.lastSyncAt = now;
+
+    const pos = this.audio.currentTime || 0;
+    const speed = this.audio.playbackRate || 1.0;
+    updateLocalPlaybackState(this.podcast.id, pos, speed, completed).catch(() => {});
+
+    if (navigator.onLine) {
+      apiRequest(`/api/podcasts/${this.podcast.id}/history`, {
+        method: "POST",
+        body: JSON.stringify({ position_seconds: pos, playback_speed: speed, completed }),
+      }).catch(() => {});
+    }
+  }
+
+  _updateMiniPlayer(state) {
+    const mini = document.getElementById("mini-player");
+    if (!mini) return;
+    document.body.classList.toggle("has-mini-player", Boolean(state.podcast));
+    if (!state.podcast) {
+      mini.classList.add("hidden");
+      return;
+    }
+    mini.classList.remove("hidden");
+    document.getElementById("mini-episode-title").textContent = state.podcast.title || "Newscast";
+    document.getElementById("mini-story-title").textContent =
+      state.activeSegment?.headline || "Listening...";
+    document.getElementById("mini-play-btn").textContent = state.isPlaying ? "❚❚" : "▶";
+    document.getElementById("mini-time").textContent = `${formatTime(state.currentTime)} / ${formatTime(state.duration)}`;
+    const pct = state.duration > 0 ? Math.min(100, (state.currentTime / state.duration) * 100) : 0;
+    document.getElementById("mini-progress-fill").style.width = `${pct}%`;
+  }
+}
+
+export const player = new SharedAudioPlayer();
+
+export function bindMiniPlayerEvents(onExpand) {
+  document.getElementById("mini-play-btn")?.addEventListener("click", () => player.togglePlay());
+  document.getElementById("mini-rewind-btn")?.addEventListener("click", () => player.seekRelative(-15));
+  document.getElementById("mini-forward-btn")?.addEventListener("click", () => player.seekRelative(15));
+  document.getElementById("mini-expand-btn")?.addEventListener("click", onExpand);
+  document.getElementById("mini-expand-trigger")?.addEventListener("click", onExpand);
+}
+

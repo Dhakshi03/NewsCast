@@ -1,0 +1,10 @@
+{
+  "name": "Newscast — Personalised AI News Podcasts",
+  "short_name": "Newscast",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#10131A",
+  "theme_color": "#7C83FF",
+  "description": "Listen when you want. Explore when you're curious. Go deeper when something matters."
+}
+

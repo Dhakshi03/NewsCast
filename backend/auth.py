@@ -1,0 +1,141 @@
+from functools import wraps
+from flask import Blueprint, current_app, g, jsonify, request, session
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from backend.extensions import db
+from backend.models import User, UserPreference
+
+auth_bp = Blueprint("auth", __name__, url_prefix="/api/auth")
+
+
+def _serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="newscast-auth")
+
+
+def generate_auth_token(user_id: int) -> str:
+    return _serializer().dumps({"user_id": user_id})
+
+
+def verify_auth_token(token: str, max_age: int = 60 * 60 * 24 * 14):
+    try:
+        data = _serializer().loads(token, max_age=max_age)
+        return data.get("user_id")
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+def get_current_user():
+    if hasattr(g, "_current_user") and g._current_user is not None:
+        return g._current_user
+
+    user_id = session.get("user_id")
+    if not user_id:
+        auth_header = request.headers.get("Authorization", "")
+        if auth_header.startswith("Bearer "):
+            user_id = verify_auth_token(auth_header[7:].strip())
+
+    if not user_id:
+        return None
+
+    user = db.session.get(User, user_id)
+    g._current_user = user
+    return user
+
+
+def login_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        user = get_current_user()
+        if not user:
+            return jsonify({"error": "Authentication required"}), 401
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@auth_bp.route("/register", methods=["POST"])
+def register():
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+
+    if not name or len(name) < 2:
+        return jsonify({"error": "Name must be at least 2 characters"}), 400
+    if not email or "@" not in email:
+        return jsonify({"error": "Valid email address is required"}), 400
+    if len(password) < 6:
+        return jsonify({"error": "Password must be at least 6 characters"}), 400
+
+    existing = User.query.filter_by(email=email).first()
+    if existing:
+        return jsonify({"error": "An account with this email already exists"}), 409
+
+    user = User(
+        name=name,
+        email=email,
+        password_hash=generate_password_hash(password),
+        onboarding_completed=bool(data.get("onboarding_completed", False)),
+    )
+    db.session.add(user)
+    db.session.flush()
+
+    pref = UserPreference(
+        user_id=user.id,
+        preferred_voice=current_app.config.get("TTS_DEFAULT_VOICE", "en-US-AndrewNeural"),
+    )
+    db.session.add(pref)
+    db.session.commit()
+
+    session["user_id"] = user.id
+    session.permanent = True
+
+    return (
+        jsonify(
+            {
+                "user": user.to_dict(),
+                "token": generate_auth_token(user.id),
+            }
+        ),
+        201,
+    )
+
+
+@auth_bp.route("/login", methods=["POST"])
+def login():
+    data = request.get_json(silent=True) or {}
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+
+    if not email or not password:
+        return jsonify({"error": "Email and password are required"}), 400
+
+    user = User.query.filter_by(email=email).first()
+    if not user or not check_password_hash(user.password_hash, password):
+        return jsonify({"error": "Invalid email or password"}), 401
+
+    session["user_id"] = user.id
+    session.permanent = True
+
+    return jsonify(
+        {
+            "user": user.to_dict(),
+            "token": generate_auth_token(user.id),
+        }
+    )
+
+
+@auth_bp.route("/logout", methods=["POST"])
+def logout():
+    session.pop("user_id", None)
+    return jsonify({"message": "Logged out successfully"})
+
+
+@auth_bp.route("/me", methods=["GET"])
+def me():
+    user = get_current_user()
+    if not user:
+        return jsonify({"error": "Not authenticated"}), 401
+    return jsonify({"user": user.to_dict()})
+

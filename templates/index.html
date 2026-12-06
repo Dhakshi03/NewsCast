@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#10131A" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Newscast — AI-Powered Personalised News Podcasts</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div id="mobile-backdrop" class="mobile-backdrop hidden"></div>
+
+    <!-- Sidebar Navigation (drawer on mobile) -->
+    <aside id="app-sidebar" class="sidebar hidden">
+      <div class="brand" data-nav="dashboard">
+        <div class="brand-mark">N</div>
+        <div>
+          <div class="brand-title">Newscast</div>
+          <div class="brand-sub">AI News Audio</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item" data-nav="dashboard">
+          <span class="nav-icon">◉</span><span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-nav="generate">
+          <span class="nav-icon">✦</span><span>Generate Briefing</span>
+        </button>
+        <button class="nav-item" data-nav="player">
+          <span class="nav-icon">▶</span><span>Now Playing</span>
+        </button>
+        <button class="nav-item" data-nav="discover">
+          <span class="nav-icon">◈</span><span>Discover News</span>
+        </button>
+        <button class="nav-item" data-nav="deep-dive">
+          <span class="nav-icon">❖</span><span>Deep Dive Studio</span>
+        </button>
+        <button class="nav-item" data-nav="my-podcasts">
+          <span class="nav-icon">♫</span><span>My Podcasts</span>
+        </button>
+        <button class="nav-item" data-nav="my-deep-dives">
+          <span class="nav-icon">▤</span><span>My Deep Dives</span>
+        </button>
+        <button class="nav-item" data-nav="settings">
+          <span class="nav-icon">⚙</span><span>Settings & Storage</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div id="offline-indicator" class="status-pill online">
+          <span class="dot"></span>
+          <span id="offline-indicator-text">Online</span>
+        </div>
+        <div class="user-badge">
+          <div class="user-avatar" id="sidebar-user-avatar">U</div>
+          <div class="user-meta">
+            <div id="sidebar-user-name" class="user-name">Listener</div>
+            <button id="btn-logout" class="link-btn">Sign out</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Mobile Header -->
+    <header id="mobile-header" class="mobile-header hidden">
+      <button id="btn-mobile-menu" class="icon-btn" aria-label="Toggle Menu">☰</button>
+      <div class="brand-title" style="cursor:pointer;" data-nav="dashboard">Newscast</div>
+      <div id="mobile-net-badge" class="badge badge-teal">Online</div>
+    </header>
+
+    <!-- Main View Container -->
+    <main id="main-content" class="main-content">
+      <section id="view-container" class="view-container"></section>
+    </main>
+
+    <!-- Persistent Background Generation Bar (visible across all pages) -->
+    <div id="generation-banner" class="generation-banner hidden">
+      <div class="mini-progress-track">
+        <div id="gen-banner-fill" class="mini-progress-fill" style="width: 10%"></div>
+      </div>
+      <div class="mini-player-inner">
+        <div class="mini-info" id="gen-banner-info" style="cursor:pointer;">
+          <div id="gen-banner-badge" class="mini-ep-badge">GENERATING</div>
+          <div class="mini-titles">
+            <div id="gen-banner-title" class="mini-episode-title">Personalised Briefing</div>
+            <div id="gen-banner-stage" class="mini-story-title">Starting generation...</div>
+          </div>
+        </div>
+        <div class="mini-controls">
+          <span id="gen-banner-pct" class="badge badge-accent">0%</span>
+          <button id="gen-banner-listen-btn" class="btn btn-teal btn-sm hidden">▶ Listen Now</button>
+          <button id="gen-banner-open-btn" class="btn btn-ghost btn-sm">Details</button>
+          <button id="gen-banner-dismiss-btn" class="icon-btn hidden" title="Dismiss">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Persistent Shared Mini-Player (PRD Section 5.D) -->
+    <div id="mini-player" class="mini-player hidden">
+      <div class="mini-progress-track">
+        <div id="mini-progress-fill" class="mini-progress-fill"></div>
+      </div>
+      <div class="mini-player-inner">
+        <div class="mini-info" id="mini-expand-trigger">
+          <div class="mini-ep-badge">LIVE AUDIO</div>
+          <div class="mini-titles">
+            <div id="mini-episode-title" class="mini-episode-title">Episode Title</div>
+            <div id="mini-story-title" class="mini-story-title">Current Story</div>
+          </div>
+        </div>
+        <div class="mini-controls">
+          <span id="mini-time" class="mini-time">0:00 / 0:00</span>
+          <button id="mini-rewind-btn" class="icon-btn" title="Rewind 15s">-15s</button>
+          <button id="mini-play-btn" class="btn-circle-primary" title="Play / Pause">▶</button>
+          <button id="mini-forward-btn" class="icon-btn" title="Forward 15s">+15s</button>
+          <button id="mini-expand-btn" class="btn btn-ghost btn-sm">Expand</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Bottom Thumb Navigation -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
+      <button class="mob-nav-btn" data-nav="dashboard"><span>◉</span><small>Home</small></button>
+      <button class="mob-nav-btn" data-nav="generate"><span>✦</span><small>Briefing</small></button>
+      <button class="mob-nav-btn" data-nav="player"><span>▶</span><small>Listen</small></button>
+      <button class="mob-nav-btn" data-nav="deep-dive"><span>❖</span><small>Deep Dive</small></button>
+      <button class="mob-nav-btn" data-nav="my-podcasts"><span>♫</span><small>Library</small></button>
+    </nav>
+  </div>
+
+  <!-- Global Confirmation / Modal Root -->
+  <div id="modal-root" class="modal-root hidden"></div>
+  <div id="toast-root" class="toast-root"></div>
+
+  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

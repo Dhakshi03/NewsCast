@@ -1,0 +1,200 @@
+import json
+from datetime import datetime, timezone
+from backend.services.llm_client import get_llm_client
+
+
+def _target_word_count(duration_minutes: int) -> int:
+    # Natural conversational narration ~145 words per minute
+    return max(260, int(duration_minutes) * 145)
+
+
+def generate_daily_podcast_script(clusters: list[dict], preferences: dict, duration_minutes: int) -> dict:
+    """
+    Generates a structured conversational daily podcast script:
+    1. Introduction
+    2. Top stories
+    3. Additional developments
+    4. Context and analysis
+    5. Conclusion
+    Returns {"title": str, "description": str, "segments": [ ... ]}
+    """
+    topics = preferences.get("topics") or ["World Affairs", "Technology"]
+    narration_style = preferences.get("narration_style") or "Conversational"
+    language = preferences.get("preferred_language") or "English"
+    target_words = _target_word_count(duration_minutes)
+
+    # Pick number of stories based on duration
+    if duration_minutes <= 3:
+        story_limit = min(4, len(clusters))
+    elif duration_minutes <= 6:
+        story_limit = min(5, len(clusters))
+    elif duration_minutes <= 12:
+        story_limit = min(7, len(clusters))
+    else:
+        story_limit = min(10, len(clusters))
+
+    selected = clusters[:story_limit]
+    today_label = datetime.now(timezone.utc).strftime("%B %d, %Y")
+
+    llm = get_llm_client()
+    if llm.is_configured() and selected:
+        stories_context = "\n\n".join(
+            f"Story #{idx+1} (cluster_id={c['id']} | category={c['category']} | primary_source={c['primary_source']} | published={c.get('published_at','')}):\n"
+            f"Headline: {c['title']}\n"
+            f"Summary: {c['summary']}\n"
+            f"Background: {c.get('background','')}\n"
+            f"Facts: {'; '.join(c.get('important_facts', [])[:4])}\n"
+            f"Source Comparison: {c.get('source_comparison','')}"
+            for idx, c in enumerate(selected)
+        )
+        system_prompt = (
+            f"You are the host of Newscast, writing a natural, neutral, engaging news podcast script in {language}. "
+            f"Narration style: {narration_style}. "
+            "Avoid repetitive headline reading; connect related developments, explain unfamiliar terms clearly, "
+            "maintain strict factual neutrality, and never invent details not present in the provided stories. "
+            f"Target total length: approximately {target_words} words ({duration_minutes} minutes)."
+        )
+        user_prompt = (
+            f"Create a daily briefing for {today_label} covering topics {', '.join(topics)}.\n"
+            "Structure the podcast into:\n"
+            "1. Introduction (segment_type='intro')\n"
+            "2. Top stories & Additional developments (one segment per story, segment_type='story', referencing cluster_id)\n"
+            "3. Context and analysis connecting themes across the stories (segment_type='analysis')\n"
+            "4. Conclusion (segment_type='conclusion')\n\n"
+            "Return JSON with:\n"
+            '- "title": episode title\n'
+            '- "description": 1-2 sentence episode description\n'
+            '- "segments": array of {"segment_type": "intro"|"story"|"analysis"|"conclusion", '
+            '"cluster_id": int or null, "headline": string, "short_summary": string, "script_text": string}\n\n'
+            f"Stories:\n{stories_context}"
+        )
+        ai_result = llm.generate_json(system_prompt, user_prompt, temperature=0.4, max_tokens=3600)
+        if ai_result and isinstance(ai_result.get("segments"), list) and len(ai_result["segments"]) >= 3:
+            cluster_map = {c["id"]: c for c in selected}
+            enriched_segments = []
+            for seg in ai_result["segments"]:
+                cid = seg.get("cluster_id")
+                c = cluster_map.get(cid)
+                enriched_segments.append(
+                    {
+                        "segment_type": seg.get("segment_type", "story"),
+                        "cluster_id": cid if c else None,
+                        "headline": seg.get("headline") or (c["title"] if c else "Newscast Briefing"),
+                        "short_summary": seg.get("short_summary") or (c["summary"] if c else ""),
+                        "category": c["category"] if c else ("Analysis" if seg.get("segment_type") == "analysis" else "Briefing"),
+                        "source": c["primary_source"] if c else "Newscast Editorial",
+                        "published_at": c.get("published_at", "") if c else today_label,
+                        "image_url": c.get("image_url", "") if c else "",
+                        "original_url": (c.get("sources") or [{}])[0].get("original_url", "") if c else "",
+                        "script_text": (seg.get("script_text") or "").strip(),
+                    }
+                )
+            if any(s["script_text"] for s in enriched_segments):
+                return {
+                    "title": ai_result.get("title") or f"Newscast Daily Briefing — {today_label}",
+                    "description": ai_result.get("description") or f"Personalised {duration_minutes}-minute briefing covering {', '.join(topics[:3])}.",
+                    "segments": [s for s in enriched_segments if s["script_text"]],
+                }
+
+    # Structured conversational fallback grounded in real cluster content
+    segments = []
+    words_per_story = max(75, (target_words - 140) // max(1, len(selected) + 1))
+
+    intro_topics = ", ".join(topics[:3])
+    intro_text = (
+        f"Welcome to Newscast for {today_label}. "
+        f"Here is your personalised {duration_minutes}-minute briefing tailored around {intro_topics}. "
+        f"We've gathered and cross-checked today's key developments across {len(selected)} major stories so you can catch up quickly and explore deeper whenever something catches your interest."
+    )
+    segments.append(
+        {
+            "segment_type": "intro",
+            "cluster_id": None,
+            "headline": f"Daily Briefing — {today_label}",
+            "short_summary": f"Personalised {duration_minutes}-minute briefing across {intro_topics}.",
+            "category": "Briefing",
+            "source": "Newscast",
+            "published_at": today_label,
+            "image_url": selected[0].get("image_url", "") if selected else "",
+            "original_url": "",
+            "script_text": intro_text,
+        }
+    )
+
+    for idx, c in enumerate(selected):
+        lead_word = "Our top story" if idx == 0 else ("Next up" if idx < 3 else "Also developing today")
+        facts = c.get("important_facts") or []
+        fact_sentence = ""
+        if facts and words_per_story > 110:
+            fact_sentence = " " + " ".join(facts[:2])
+        comp = c.get("source_comparison") or ""
+        comp_sentence = f" {comp}" if comp and words_per_story > 95 else ""
+        bg = c.get("background") or ""
+        bg_sentence = f" {bg}" if bg and words_per_story > 140 else ""
+
+        script = (
+            f"{lead_word} in {c['category']}: {c['title']}. "
+            f"{c['summary']}{fact_sentence}{bg_sentence}{comp_sentence}"
+        ).strip()
+
+        segments.append(
+            {
+                "segment_type": "story",
+                "cluster_id": c["id"],
+                "headline": c["title"],
+                "short_summary": c["summary"][:280],
+                "category": c["category"],
+                "source": c["primary_source"],
+                "published_at": c.get("published_at", ""),
+                "image_url": c.get("image_url", ""),
+                "original_url": (c.get("sources") or [{}])[0].get("original_url", ""),
+                "script_text": script,
+            }
+        )
+
+    categories_covered = list(dict.fromkeys(c["category"] for c in selected))
+    analysis_text = (
+        f"Stepping back to look at the bigger picture across {', '.join(categories_covered)}: "
+        "today's reporting highlights how rapidly policy, technology, and global events intersect. "
+        "Whenever you want more context on any of these stories, tap Explore This Story or ask a question with your voice."
+    )
+    segments.append(
+        {
+            "segment_type": "analysis",
+            "cluster_id": None,
+            "headline": "Context & Cross-Story Analysis",
+            "short_summary": f"Connecting key themes across {', '.join(categories_covered)}.",
+            "category": "Analysis",
+            "source": "Newscast Editorial",
+            "published_at": today_label,
+            "image_url": "",
+            "original_url": "",
+            "script_text": analysis_text,
+        }
+    )
+
+    conclusion_text = (
+        "That wraps up your Newscast daily briefing. "
+        "This episode is saved locally on your device for offline listening anytime. Thanks for tuning in."
+    )
+    segments.append(
+        {
+            "segment_type": "conclusion",
+            "cluster_id": None,
+            "headline": "Briefing Wrap-Up",
+            "short_summary": "Saved locally for offline playback and follow-up deep dives.",
+            "category": "Briefing",
+            "source": "Newscast",
+            "published_at": today_label,
+            "image_url": "",
+            "original_url": "",
+            "script_text": conclusion_text,
+        }
+    )
+
+    return {
+        "title": f"Newscast Daily Briefing — {today_label}",
+        "description": f"Personalised {duration_minutes}-minute news briefing covering {', '.join(topics[:4])}.",
+        "segments": segments,
+    }
+
