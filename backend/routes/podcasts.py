@@ -1,9 +1,11 @@
+import re
 from pathlib import Path
-from flask import Blueprint, current_app, jsonify, request, send_file
+from flask import Blueprint, Response, current_app, jsonify, request, send_file
 from backend.auth import get_current_user, login_required
 from backend.extensions import db
 from backend.models import ListeningHistory, Podcast
 from backend.preferences import AVAILABLE_VOICES
+from backend.services.audio_store import episode_audio_path
 from backend.services.podcast_sync import serialize_podcast, start_daily_podcast_job
 from backend.services.tts_service import synthesize_preview_clip
 
@@ -159,18 +161,45 @@ def get_podcast_audio(podcast_id: int):
     if not podcast.audio_filename:
         return jsonify({"error": "Audio not generated yet"}), 404
 
-    audio_path = Path(current_app.config["AUDIO_CACHE_DIR"]) / podcast.audio_filename
-    if not audio_path.exists():
-        return jsonify({"error": "Server cache file missing; check your local device library"}), 404
+    audio_path = episode_audio_path(podcast)
+    if audio_path is None:
+        return jsonify({"error": "This episode's audio is no longer available. Generate it again."}), 404
+    return _send_audio_range(audio_path, podcast.id, as_download=request.args.get("download") == "1")
 
-    as_download = request.args.get("download") == "1"
-    return send_file(
-        audio_path,
-        mimetype="audio/mpeg",
-        as_attachment=as_download,
-        download_name=f"newscast-episode-{podcast.id}.mp3",
-        conditional=True,
-    )
+
+# Vercel rejects function responses over 4.5 MB, so audio goes out in pieces of at most this size.
+# Media players request byte ranges anyway and simply ask for the next piece.
+AUDIO_CHUNK_BYTES = 3 * 1024 * 1024
+
+
+def _send_audio_range(path: Path, podcast_id: int, as_download: bool = False):
+    size = path.stat().st_size
+    start, end = 0, size - 1
+    rng = request.headers.get("Range", "")
+    m = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
+    if m and (m.group(1) or m.group(2)):
+        if m.group(1):
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else size - 1
+        else:  # suffix range: last N bytes
+            start = max(0, size - int(m.group(2)))
+        if start >= size:
+            return Response(status=416, headers={"Content-Range": f"bytes */{size}"})
+    end = min(end, size - 1, start + AUDIO_CHUNK_BYTES - 1)
+    partial = bool(m) or (end - start + 1) < size
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        data = fh.read(end - start + 1)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(len(data)),
+        "Cache-Control": "private, max-age=86400",
+    }
+    if partial:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    if as_download:
+        headers["Content-Disposition"] = f'attachment; filename="newscast-episode-{podcast_id}.mp3"'
+    return Response(data, status=206 if partial else 200, mimetype="audio/mpeg", headers=headers)
 
 
 @podcasts_bp.route("/podcasts/<int:podcast_id>/history", methods=["POST"])

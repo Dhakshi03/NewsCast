@@ -11,6 +11,7 @@ from flask import current_app
 from backend.extensions import db
 from backend.models import NewsArticle, Podcast, PodcastSegment, StoryCluster, TranscriptSentence
 from backend.preferences import get_or_create_preference, serialize_preferences
+from backend.services.audio_store import store_episode_audio
 from backend.services.news_collector import collect_news_for_preferences, collect_news_for_query
 from backend.services.news_intelligence import cluster_and_rank_articles, serialize_cluster
 from backend.services.podcast_script import generate_daily_podcast_script
@@ -256,6 +257,7 @@ def run_daily_podcast_pipeline(
 
             _persist_segments_and_sentences(podcast, tts_result["segments"], tts_result["sentences"])
             podcast.audio_filename = filename
+            store_episode_audio(podcast, out_path)
             podcast.actual_duration_seconds = tts_result["total_duration_seconds"]
             podcast.status = "completed"
             podcast.progress_stage = "Ready"

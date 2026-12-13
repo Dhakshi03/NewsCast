@@ -149,6 +149,18 @@ class Podcast(db.Model):
     sentences = db.relationship("TranscriptSentence", backref="podcast", lazy=True, order_by="TranscriptSentence.sentence_index", cascade="all, delete-orphan")
 
 
+class PodcastAudio(db.Model):
+    """The episode's MP3, kept in the database so every server instance can serve it
+    (serverless instances each have their own temporary disk)."""
+
+    __tablename__ = "podcast_audio"
+
+    podcast_id = db.Column(db.Integer, db.ForeignKey("podcasts.id", ondelete="CASCADE"), primary_key=True)
+    data = db.Column(db.LargeBinary, nullable=False)
+    size_bytes = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime(timezone=True), default=utcnow)
+
+
 class PodcastSegment(db.Model):
     __tablename__ = "podcast_segments"
 

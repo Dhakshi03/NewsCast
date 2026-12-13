@@ -112,3 +112,12 @@ def test_user_isolation_on_podcasts(app, client):
     assert c2.get(f"/api/podcasts/{pid}").status_code == 404
     assert c2.get(f"/api/podcasts/{pid}/audio").status_code == 404
 
+
+
+def test_generated_episode_audio_is_saved_to_the_database(app, auth_client, monkeypatch):
+    from backend.models import PodcastAudio
+
+    test_podcast_generation_with_mocked_tts(app, auth_client, monkeypatch)
+    with app.app_context():
+        rows = PodcastAudio.query.all()
+        assert rows and rows[0].size_bytes > 0

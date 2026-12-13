@@ -8,6 +8,7 @@ from typing import Optional
 
 from flask import current_app
 
+from backend.services.audio_store import store_episode_audio
 from backend.extensions import db
 from backend.models import (
     AssistantConversation,
@@ -433,6 +434,7 @@ def _run_deep_dive_podcast_pipeline(app, podcast_id: int, session_id: int, durat
 
             _persist_segments_and_sentences(podcast, tts_res["segments"], tts_res["sentences"])
             podcast.audio_filename = f"podcast_{podcast.id}.mp3"
+            store_episode_audio(podcast, out_path)
             podcast.actual_duration_seconds = tts_res["total_duration_seconds"]
             podcast.status = "completed"
             podcast.progress_stage = "Ready"

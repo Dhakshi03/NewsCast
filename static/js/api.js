@@ -52,19 +52,31 @@ export async function apiRequest(url, options = {}) {
 }
 
 export async function fetchAudioBlob(url) {
+  // The server sends audio in pieces of at most a few MB (hosting response-size limit),
+  // so long episodes are downloaded range by range and joined.
   const token = getAuthToken();
-  const resp = await fetch(url, {
-    credentials: "same-origin",
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
-  if (!resp.ok) {
-    throw new Error(`Failed to download audio (${resp.status})`);
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < 60; i++) {
+    const resp = await fetch(url, {
+      credentials: "same-origin",
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Range: `bytes=${start}-` },
+    });
+    if (!resp.ok) {
+      throw new Error(`Failed to download audio (${resp.status})`);
+    }
+    parts.push(await resp.arrayBuffer());
+    if (resp.status !== 206) break; // got the whole file
+    const m = (resp.headers.get("Content-Range") || "").match(/bytes (\d+)-(\d+)\/(\d+)/);
+    if (!m) break;
+    start = Number(m[2]) + 1;
+    if (start >= Number(m[3])) break;
   }
-  const blob = await resp.blob();
-  if (!blob || blob.size === 0) {
+  const blob = new Blob(parts, { type: "audio/mpeg" });
+  if (!blob.size) {
     throw new Error("Downloaded audio file is empty");
   }
-  return blob.type && blob.type.startsWith("audio/") ? blob : new Blob([blob], { type: "audio/mpeg" });
+  return blob;
 }
 
 export function formatTime(seconds) {
