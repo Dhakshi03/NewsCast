@@ -6,7 +6,7 @@ from backend.extensions import db
 from backend.models import ListeningHistory, Podcast
 from backend.preferences import AVAILABLE_VOICES
 from backend.services.audio_store import episode_audio_path
-from backend.services.podcast_sync import serialize_podcast, start_daily_podcast_job
+from backend.services.podcast_sync import rebuild_episode_audio, serialize_podcast, start_daily_podcast_job
 from backend.services.tts_service import synthesize_preview_clip
 
 podcasts_bp = Blueprint("podcasts", __name__, url_prefix="/api")
@@ -163,8 +163,28 @@ def get_podcast_audio(podcast_id: int):
 
     audio_path = episode_audio_path(podcast)
     if audio_path is None:
-        return jsonify({"error": "This episode's audio is no longer available. Generate it again."}), 404
+        return jsonify({"error": "Episode audio is missing", "rebuildable": True}), 404
     return _send_audio_range(audio_path, podcast.id, as_download=request.args.get("download") == "1")
+
+
+@podcasts_bp.route("/podcasts/<int:podcast_id>/rebuild-audio", methods=["POST"])
+@login_required
+def rebuild_podcast_audio(podcast_id: int):
+    """Make the narration again from the saved script (for episodes whose audio was lost)."""
+    user = get_current_user()
+    podcast = db.session.get(Podcast, podcast_id)
+    if not podcast or podcast.user_id != user.id:
+        return jsonify({"error": "Podcast not found"}), 404
+    if episode_audio_path(podcast) is None:
+        try:
+            ok = rebuild_episode_audio(podcast)
+        except Exception as exc:  # noqa: BLE001
+            db.session.rollback()
+            print(f"[audio] rebuild of episode {podcast.id} failed: {type(exc).__name__}: {exc}")
+            return jsonify({"error": "Couldn't restore this episode's audio. Try again in a moment."}), 502
+        if not ok:
+            return jsonify({"error": "This episode has no saved script to restore from."}), 410
+    return jsonify({"podcast": serialize_podcast(podcast, include_details=True)})
 
 
 # Vercel rejects function responses over 4.5 MB, so audio goes out in pieces of at most this size.

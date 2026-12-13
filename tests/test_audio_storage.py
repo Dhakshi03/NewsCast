@@ -51,3 +51,32 @@ def test_long_audio_is_served_in_pieces_under_the_size_limit(app, auth_client):
     tail = auth_client.get(f"/api/podcasts/{pid}/audio", headers={"Range": "bytes=-100"})
     assert tail.status_code == 206 and tail.data == data[-100:]
     assert auth_client.get(f"/api/podcasts/{pid}/audio", headers={"Range": f"bytes={len(data)}-"}).status_code == 416
+
+
+def test_lost_audio_is_rebuilt_from_the_saved_script(app, auth_client, monkeypatch):
+    from backend.models import PodcastSegment
+
+    def fake_tts(segments, voice, out_path, on_progress=None):
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"ID3REBUILT" * 100)
+        timed = [{**s, "segment_index": i, "start_time": i * 5.0, "end_time": i * 5.0 + 5} for i, s in enumerate(segments)]
+        return {"segments": timed, "sentences": [], "total_duration_seconds": 5.0 * len(segments)}
+
+    monkeypatch.setattr("backend.services.podcast_sync.synthesize_podcast_segments", fake_tts)
+    with app.app_context():
+        user = User.query.filter_by(email="listener@newscast.test").first()
+        pod = Podcast(user_id=user.id, title="Old", status="completed", audio_filename="podcast_old.mp3")
+        db.session.add(pod)
+        db.session.flush()
+        db.session.add(PodcastSegment(podcast_id=pod.id, segment_index=0, headline="Intro", script_text="Hello there."))
+        db.session.commit()
+        pid = pod.id
+
+    missing = auth_client.get(f"/api/podcasts/{pid}/audio")
+    assert missing.status_code == 404 and missing.get_json()["rebuildable"]
+
+    res = auth_client.post(f"/api/podcasts/{pid}/rebuild-audio")
+    assert res.status_code == 200
+    assert auth_client.get(f"/api/podcasts/{pid}/audio").data == b"ID3REBUILT" * 100
+    with app.app_context():
+        assert db.session.get(PodcastAudio, pid).size_bytes == 1000

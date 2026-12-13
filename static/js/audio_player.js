@@ -102,11 +102,25 @@ class SharedAudioPlayer {
     let localAudioUrl = await getLocalAudioObjectUrl(pid);
     if (!localAudioUrl && navigator.onLine && data.audio_url) {
       try {
-        const blob = await fetchAudioBlob(data.audio_url);
+        let blob;
+        try {
+          blob = await fetchAudioBlob(data.audio_url);
+        } catch (err) {
+          if (!/\(404\)/.test(err?.message || "")) throw err;
+          // Audio was lost on the server (older episode): make it again from the saved script.
+          try {
+            data = await this._rebuildAudio(pid, data);
+          } catch (rebuildErr) {
+            rebuildErr.restoreFailed = true;
+            throw rebuildErr;
+          }
+          blob = await fetchAudioBlob(data.audio_url);
+        }
         localRec = await savePodcastLocally(data, blob);
         data = localRec;
         localAudioUrl = await getLocalAudioObjectUrl(pid);
       } catch (err) {
+        if (err?.restoreFailed) throw err; // nothing to stream either
         console.warn("Could not cache audio locally, falling back to stream:", err);
       }
     } else if (localAudioUrl && !localRec?.segments?.length && data.segments?.length) {
@@ -156,6 +170,19 @@ class SharedAudioPlayer {
       }
     }
     return this.podcast;
+  }
+
+  async _rebuildAudio(pid, data) {
+    showToast("Restoring this episode's audio… one moment.");
+    this._notify("restoring");
+    try {
+      const res = await apiRequest(`/api/podcasts/${pid}/rebuild-audio`, { method: "POST" });
+      showToast("Audio restored. Starting playback.");
+      return { ...data, ...res.podcast };
+    } catch (err) {
+      showToast(err?.message || "Couldn't restore this episode's audio.");
+      throw err;
+    }
   }
 
   play() {

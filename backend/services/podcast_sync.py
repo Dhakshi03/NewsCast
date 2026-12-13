@@ -137,6 +137,48 @@ def _persist_segments_and_sentences(podcast: Podcast, timed_segments: list[dict]
     podcast.script_text = "\n\n".join(full_script_parts)
 
 
+def rebuild_episode_audio(podcast: Podcast) -> bool:
+    """Re-voice an episode from its saved script when its audio file was lost.
+
+    Episodes made before audio was stored in the database only had their MP3 on one
+    server's temporary disk. The script is still saved, so the same narration can be made again.
+    """
+    from flask import current_app
+
+    rows = (
+        PodcastSegment.query.filter_by(podcast_id=podcast.id)
+        .order_by(PodcastSegment.segment_index)
+        .all()
+    )
+    segments = [
+        {
+            "cluster_id": r.cluster_id,
+            "segment_type": r.segment_type,
+            "headline": r.headline,
+            "short_summary": r.short_summary or "",
+            "category": r.category or "News",
+            "source": r.source or "Newscast",
+            "published_at": r.published_at or "",
+            "image_url": r.image_url or "",
+            "original_url": r.original_url or "",
+            "script_text": r.script_text or "",
+        }
+        for r in rows
+    ]
+    if not any(s["script_text"].strip() for s in segments):
+        return False
+
+    filename = podcast.audio_filename or f"podcast_{podcast.id}.mp3"
+    out_path = Path(current_app.config["AUDIO_CACHE_DIR"]) / filename
+    tts_result = synthesize_podcast_segments(segments, podcast.voice or "en-US-AndrewNeural", out_path)
+    _persist_segments_and_sentences(podcast, tts_result["segments"], tts_result["sentences"])
+    podcast.audio_filename = filename
+    podcast.actual_duration_seconds = tts_result["total_duration_seconds"]
+    store_episode_audio(podcast, out_path)
+    db.session.commit()
+    return True
+
+
 def run_daily_podcast_pipeline(
     app,
     podcast_id: int,
