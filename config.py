@@ -19,6 +19,17 @@ def _resolve_database_url() -> str:
     return f"sqlite:///{(BASE_DIR / 'instance' / 'newscast.db').as_posix()}"
 
 
+def _engine_options(url: str) -> dict:
+    if not url.startswith("postgresql"):
+        return {}
+    if IS_SERVERLESS:
+        # Each serverless instance is short-lived: don't hold pooled connections open on Neon.
+        from sqlalchemy.pool import NullPool
+
+        return {"poolclass": NullPool, "connect_args": {"connect_timeout": 10}}
+    return {"pool_pre_ping": True, "pool_recycle": 280, "pool_size": 3, "max_overflow": 2}
+
+
 def _resolve_audio_dir() -> Path:
     custom = os.getenv("AUDIO_CACHE_DIR", "").strip()
     if custom:
@@ -32,6 +43,7 @@ class Config:
     SECRET_KEY = os.getenv("FLASK_SECRET_KEY", "dev-newscast-secret-key-change-me")
     GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
     SQLALCHEMY_DATABASE_URI = _resolve_database_url()
+    SQLALCHEMY_ENGINE_OPTIONS = _engine_options(SQLALCHEMY_DATABASE_URI)
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     # Audio cache directory on server (short-term generation cache; client persists locally in OPFS/IndexedDB)

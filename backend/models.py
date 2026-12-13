@@ -263,3 +263,21 @@ class AssistantMessage(db.Model):
     sources_json = db.Column(db.Text, default="[]")
     created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
 
+
+
+# Postgres enforces String(n) limits (SQLite silently ignores them). Long feed URLs or headlines
+# must never crash an insert, so trim every length-limited text column before it is written.
+from sqlalchemy import String as _String, event as _event  # noqa: E402
+
+
+def _trim_to_column_limits(mapper, connection, target):
+    for col in mapper.columns:
+        limit = getattr(col.type, "length", None)
+        if isinstance(col.type, _String) and limit:
+            val = getattr(target, col.key, None)
+            if isinstance(val, str) and len(val) > limit:
+                setattr(target, col.key, val[:limit])
+
+
+_event.listen(db.Model, "before_insert", _trim_to_column_limits, propagate=True)
+_event.listen(db.Model, "before_update", _trim_to_column_limits, propagate=True)
