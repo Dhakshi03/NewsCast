@@ -2,10 +2,12 @@ import base64
 import json
 import os
 import re
+import time
 from typing import Any, Optional
 import requests
 
 GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+GEMINI_ALT_MODEL = "gemini-3.5-flash"
 # Set once a configured Gemini model turns out to be retired (404), so later calls skip the dead model.
 _gemini_model_override: Optional[str] = None
 
@@ -30,15 +32,33 @@ class LLMClient:
         if self.provider == "gemini" and _gemini_model_override:
             self.model = _gemini_model_override
 
-    def _gemini_post(self, payload: dict, timeout: float) -> requests.Response:
+    def _gemini_post(self, payload: dict, timeout: float, _retried: bool = False) -> requests.Response:
         global _gemini_model_override
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
-        resp = requests.post(url, json=payload, timeout=timeout)
+        try:
+            resp = requests.post(url, json=payload, timeout=timeout)
+        except requests.RequestException as exc:
+            if _retried:
+                raise
+            print(f"[llm] gemini {self.model} request failed ({type(exc).__name__}); retrying once")
+            return self._gemini_post(payload, timeout, _retried=True)
         if resp.status_code == 404 and self.model != GEMINI_FALLBACK_MODEL:
             # Configured model was retired: switch to a current one and retry.
             _gemini_model_override = GEMINI_FALLBACK_MODEL
             self.model = GEMINI_FALLBACK_MODEL
-            return self._gemini_post(payload, timeout)
+            return self._gemini_post(payload, timeout, _retried)
+        if resp.status_code in (429, 500, 503) and not _retried:
+            # Busy or rate-limited: try once more on the other fast model (separate capacity and quota).
+            original = self.model
+            self.model = GEMINI_ALT_MODEL if original == GEMINI_FALLBACK_MODEL else GEMINI_FALLBACK_MODEL
+            print(f"[llm] gemini {original} returned {resp.status_code}; retrying on {self.model}")
+            time.sleep(0.4)
+            try:
+                return self._gemini_post(payload, timeout, _retried=True)
+            finally:
+                self.model = original
+        if resp.status_code >= 400:
+            print(f"[llm] gemini {self.model} returned {resp.status_code}")
         return resp
 
     def is_configured(self) -> bool:
@@ -58,7 +78,8 @@ class LLMClient:
             if self.provider == "gemini":
                 return self._call_gemini(system_prompt, user_prompt, temperature, max_tokens)
             return self._call_openai_compatible(system_prompt, user_prompt, temperature, max_tokens)
-        except Exception:
+        except Exception as exc:
+            print(f"[llm] {self.provider} call failed: {type(exc).__name__}")
             return None
 
     def generate_json(

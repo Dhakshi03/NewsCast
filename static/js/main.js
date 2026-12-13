@@ -195,11 +195,8 @@ const generationManager = {
       }
       this.job = { ...pod, savingLocal: false };
       this._notify();
-      showToast("Episode saved locally & ready to play!");
-      // If user is still viewing the Generate page, open player automatically; otherwise let them click Listen Now on the bar
-      if (appState.route === "generate") {
-        await playEpisode(pod.id);
-      }
+      // Never start playing on its own: the banner and Today card offer "Listen" when the user is ready.
+      showToast(`“${pod.title}” is ready. Tap Listen to play.`);
     } catch (err) {
       this.job = { ...pod, savingLocal: false };
       this._notify();
@@ -859,7 +856,7 @@ async function renderDashboard(container) {
       <span class="cue-hint-orb" aria-hidden="true"></span>
       <span class="cue-hint-text">
         <strong>Try “Hey Cue, make a 10-minute podcast on AI and sports”</strong>
-        <small>Cue can generate episodes, switch topics, control playback and answer news questions.</small>
+        <small>Cue can generate episodes, switch topics, make episodes about any story, control playback and answer any question.</small>
       </span>
       <span class="cue-hint-go">${icons.chevron(18)}</span>
     </button>
@@ -993,7 +990,7 @@ async function renderDashboard(container) {
         .map(
           (s) => `
         <article class="story-card dash-story-card" data-id="${s.id}" tabindex="0">
-          ${s.image_url ? `<img class="story-img" src="${escapeHtml(s.image_url)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+          ${storyImage(s.image_url, s.category)}
           <div class="story-body">
             <div class="story-meta"><span class="badge badge-accent">${escapeHtml(s.category)}</span><span>${s.source_count} source${s.source_count === 1 ? "" : "s"}</span></div>
             <h3>${escapeHtml(s.title)}</h3>
@@ -1024,10 +1021,26 @@ async function renderDashboard(container) {
   });
 }
 
+/* Picture for a story card, or a category-coloured placeholder when the story has none (or it fails to load). */
+const FALLBACK_HUES = { Technology: 228, "Artificial Intelligence": 262, Sports: 145, Politics: 0, "World Affairs": 200, "Business and Finance": 40, Science: 175, Health: 330, Environment: 120, Entertainment: 300, Cybersecurity: 190 };
+function storyFallback(category) {
+  const cat = category || "News";
+  const hue = FALLBACK_HUES[cat] ?? [...cat].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) % 360, 7);
+  return `<div class="story-img img-fallback" style="--h:${hue}"><span>${escapeHtml(cat)}</span></div>`;
+}
+function storyImage(url, category) {
+  if (!url) return storyFallback(category);
+  return `<img class="story-img" src="${escapeHtml(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cat="${escapeHtml(category || "")}" onerror="window.__storyImgFallback(this)" />`;
+}
+window.__storyImgFallback = (img) => {
+  img.outerHTML = storyFallback(img.dataset.cat);
+};
+
 /* Start a briefing from anywhere (dashboard one-tap, Cue). Unset fields use saved defaults on the server. */
-async function startBriefing({ topics, duration_minutes, voice, force } = {}) {
+async function startBriefing({ topics, focus, duration_minutes, voice, force } = {}) {
   const payload = {};
-  if (Array.isArray(topics) && topics.length) payload.topics = topics;
+  if (focus) payload.focus = focus;
+  else if (Array.isArray(topics) && topics.length) payload.topics = topics;
   if (duration_minutes) payload.duration_minutes = duration_minutes;
   if (voice) payload.voice = voice;
   if (force) payload.force = true;

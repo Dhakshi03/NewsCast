@@ -89,7 +89,7 @@ export function executePlaybackCommand(cmd, player) {
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const FALLBACK_ERRORS = new Set(["network", "service-not-allowed", "language-not-supported"]);
 const liveRecognizers = new Set();
-let preferRecorder = false;
+let speechServiceUnavailable = false; // set when the browser speech service itself is unavailable (not for one-off glitches)
 let activeCapture = null;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -114,6 +114,12 @@ export function trackRecognizer(rec) {
   return rec;
 }
 
+let lastSpeechOutputAt = 0;
+/** Call whenever spoken output starts or ends, so the next capture waits for the speaker to hand back the mic. */
+export function noteSpeechOutput() {
+  lastSpeechOutputAt = Date.now();
+}
+
 /** Stop speech output and other recognizers, and wait until the mic is genuinely free. */
 async function releaseMic(except) {
   let busy = false;
@@ -130,7 +136,9 @@ async function releaseMic(except) {
   const t0 = Date.now();
   while ([...liveRecognizers].some((r) => r !== except) && Date.now() - t0 < 1500) await sleep(40);
   for (const rec of [...liveRecognizers]) if (rec !== except) liveRecognizers.delete(rec);
-  if (busy) await sleep(250); // let the audio device settle before reopening it
+  // Let the audio device settle before reopening it (Android needs longer after speech output).
+  const sinceSpeech = Date.now() - lastSpeechOutputAt;
+  if (busy || sinceSpeech < 600) await sleep(Math.max(350, 600 - sinceSpeech));
 }
 
 export function stopActiveVoiceCapture() {
@@ -198,7 +206,7 @@ export function startVoiceRecognition({ onResult, onStatus, onError, onInterim }
   (async () => {
     await releaseMic();
     if (cancelled) return;
-    inner = SpeechRec && !preferRecorder ? startWebSpeech(cb, 0) : startRecorder(cb);
+    inner = SpeechRec && !speechServiceUnavailable ? startWebSpeech(cb, 0) : startRecorder(cb);
     if (!inner) {
       if (activeCapture === outer) activeCapture = null;
       return;
@@ -237,15 +245,47 @@ function startWebSpeech(cb, attempt) {
     },
   };
 
-  const replaceWith = async (factory) => {
+  let started = false;
+  let startedAt = 0;
+  let heardSpeech = false;
+  let startTimer = null;
+  let maxTimer = null;
+  const clearTimers = () => {
+    clearTimeout(startTimer);
+    clearTimeout(maxTimer);
+  };
+  // Some phones silently never start a second recognizer: give up on it and try again.
+  const fallBack = () => {
+    if (attempt === 0) return void replaceWith(() => startWebSpeech(cb, 1));
+    if (canRecordAudio()) return void replaceWith(() => startRecorder(cb));
     finished = true;
-    await releaseMic(recognition);
+    cb.status("idle");
+    cb.error("Couldn't start the microphone. Try again or type your request.");
+  };
+
+  const replaceWith = async (factory) => {
+    clearTimers();
+    finished = true;
+    try { recognition.abort(); } catch (_) {}
+    liveRecognizers.delete(recognition); // abandoned: don't wait on it if it never reports "end"
+    await releaseMic();
     if (cancelled) return;
     handoff = factory();
     if (handoff && stopRequested) handoff.stop();
   };
 
-  recognition.onstart = () => cb.status("listening");
+  recognition.onstart = () => {
+    started = true;
+    startedAt = Date.now();
+    clearTimeout(startTimer);
+    cb.status("listening");
+    maxTimer = setTimeout(() => {
+      try { recognition.stop(); } catch (_) {}
+    }, 20000);
+  };
+  recognition.onspeechstart = () => {
+    heardSpeech = true;
+  };
   recognition.onresult = (event) => {
     interimText = "";
     for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -262,14 +302,10 @@ function startWebSpeech(cb, attempt) {
 
     if (code === "aborted") {
       if (heard) return; // onend delivers what we have
-      if (attempt === 0) return void replaceWith(() => startWebSpeech(cb, 1));
-      if (canRecordAudio()) {
-        preferRecorder = true;
-        return void replaceWith(() => startRecorder(cb));
-      }
+      return fallBack();
     } else if (FALLBACK_ERRORS.has(code) && canRecordAudio()) {
       // Browser speech service unavailable here: record + transcribe on the server instead.
-      preferRecorder = true;
+      speechServiceUnavailable = true;
       return void replaceWith(() => startRecorder(cb));
     } else if (code === "no-speech" && heard) {
       return;
@@ -279,26 +315,29 @@ function startWebSpeech(cb, attempt) {
     cb.error(micErrorMessage(code));
   };
   recognition.onend = () => {
+    clearTimers();
     if (cancelled || finished) return;
+    const text = (finalText || interimText).trim();
+    // Ended almost instantly without hearing anything: the mic wasn't really free yet. Try once more.
+    if (!text && !heardSpeech && !stopRequested && (!started || Date.now() - startedAt < 1500)) return fallBack();
     finished = true;
     cb.status("idle");
-    const text = (finalText || interimText).trim();
     if (text) cb.result(text);
     else cb.error(micErrorMessage("no-speech"));
   };
 
   try {
     recognition.start();
+    startTimer = setTimeout(() => {
+      if (!started && !finished && !cancelled) fallBack();
+    }, 3000);
   } catch (err) {
     liveRecognizers.delete(recognition);
     if (attempt === 0) {
       void replaceWith(() => startWebSpeech(cb, 1));
       return controller;
     }
-    if (canRecordAudio()) {
-      preferRecorder = true;
-      return startRecorder(cb);
-    }
+    if (canRecordAudio()) return startRecorder(cb);
     cb.error("Couldn't start the microphone. Try again or type your request.");
     return null;
   }
@@ -385,6 +424,7 @@ function startRecorder(cb) {
     // Auto-stop: after ~1.3s of silence once speech started, 6s if nothing said, 15s max.
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.resume?.().catch(() => {});
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       audioCtx.createMediaStreamSource(stream).connect(analyser);

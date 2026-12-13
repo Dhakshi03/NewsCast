@@ -81,7 +81,7 @@ def hey_cue():
     if result["action"] != "answer":
         return jsonify(result)
 
-    if data.get("podcast_id") or data.get("story_context"):
+    if (data.get("podcast_id") or data.get("story_context")) and result.get("about_episode"):
         ans = answer_contextual_question(
             user_id=user.id,
             question=result["query"],
@@ -91,7 +91,12 @@ def hey_cue():
             story_context=data.get("story_context"),
         )
     else:
-        ans = answer_general_news_question(result["query"])
+        ans = answer_general_news_question(
+            result["query"],
+            search=result.get("search"),
+            history=history[-8:],
+            today=str(data.get("today") or date.today().strftime("%A, %B %d, %Y"))[:60],
+        )
     return jsonify(
         {
             "action": "answer",

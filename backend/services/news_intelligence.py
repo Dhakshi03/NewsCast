@@ -9,6 +9,7 @@ from typing import Optional
 from backend.extensions import db
 from backend.models import ClusterArticle, NewsArticle, StoryCluster
 from backend.services.llm_client import get_llm_client
+from backend.services.news_collector import fetch_preview_image
 
 _STOP_WORDS = {
     "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of",
@@ -216,6 +217,22 @@ def _summarize_cluster_with_ai_or_rules(cluster_articles: list[NewsArticle]) -> 
     }
 
 
+def _fill_missing_images(scored_groups) -> None:
+    """Many feeds ship no pictures: borrow each story's link-preview image from its article page."""
+    targets = []
+    for _score, group in scored_groups:
+        arts = [a for a, _ in group]
+        if not any(a.image_url for a in arts):
+            targets.append(arts)
+    if not targets:
+        return
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        found = list(pool.map(lambda arts: fetch_preview_image(arts[0].original_url), targets[:14]))
+    for arts, img in zip(targets, found):
+        if img:
+            arts[0].image_url = img
+
+
 def cluster_and_rank_articles(
     articles: list[NewsArticle],
     preferences: dict,
@@ -320,6 +337,8 @@ def cluster_and_rank_articles(
                         "source_comparison": f"Reported by {arts[0].source}.",
                         "confirmed_vs_unverified": {"confirmed": [], "unverified": []},
                     }
+
+    _fill_missing_images(pending_intel)
 
     for idx, (score, group) in enumerate(pending_intel):
         arts = [a for a, _ in group]

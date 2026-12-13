@@ -11,7 +11,7 @@ from flask import current_app
 from backend.extensions import db
 from backend.models import NewsArticle, Podcast, PodcastSegment, StoryCluster, TranscriptSentence
 from backend.preferences import get_or_create_preference, serialize_preferences
-from backend.services.news_collector import collect_news_for_preferences
+from backend.services.news_collector import collect_news_for_preferences, collect_news_for_query
 from backend.services.news_intelligence import cluster_and_rank_articles, serialize_cluster
 from backend.services.podcast_script import generate_daily_podcast_script
 from backend.services.tts_service import synthesize_podcast_segments
@@ -144,6 +144,7 @@ def run_daily_podcast_pipeline(
     voice: str,
     cluster_ids: Optional[list[int]] = None,
     topics_override: Optional[list[str]] = None,
+    focus: Optional[str] = None,
 ):
     with app.app_context():
         podcast = db.session.get(Podcast, podcast_id)
@@ -155,6 +156,8 @@ def run_daily_podcast_pipeline(
             prefs = serialize_preferences(pref)
             if topics_override:
                 prefs["topics"] = list(topics_override)
+            if focus:
+                prefs["focus"] = focus
 
             podcast.status = "processing"
             podcast.progress_stage = "Collecting latest news"
@@ -164,6 +167,17 @@ def run_daily_podcast_pipeline(
             if cluster_ids:
                 selected_clusters = [db.session.get(StoryCluster, cid) for cid in cluster_ids]
                 clusters = [c for c in selected_clusters if c is not None]
+            elif focus:
+                # One specific story: search for it instead of using the topic feeds.
+                articles = collect_news_for_query(focus)
+                if not articles:
+                    raise RuntimeError(f"I couldn't find recent reporting on \"{focus}\". Try different words.")
+                podcast.progress_stage = "Clustering & verifying sources"
+                podcast.progress_percent = 35
+                db.session.commit()
+                focus_prefs = {**prefs, "topics": [], "excluded_topics": [], "news_freshness_hours": 24 * 7,
+                               "geo_coverage": {"worldwide": True}}
+                clusters = cluster_and_rank_articles(articles, focus_prefs, max_clusters=4 if duration_minutes <= 6 else 6)
             else:
                 recent_article_cutoff = datetime.now(timezone.utc) - timedelta(minutes=20)
                 topics_list = prefs.get("topics") or []
@@ -266,11 +280,15 @@ def start_daily_podcast_job(
     force: bool = False,
     cluster_ids: Optional[list[int]] = None,
     run_sync: bool = False,
+    focus: Optional[str] = None,
 ) -> tuple[Podcast, bool]:
     pref = get_or_create_preference(user_id)
     prefs = serialize_preferences(pref)
+    focus = (focus or "").strip()[:160] or None
     if topics:
         prefs["topics"] = list(topics)
+    if focus:
+        prefs["topics"] = [focus]
 
     dur = int(duration_minutes or prefs.get("podcast_duration_minutes") or 5)
     selected_voice = (voice or prefs.get("preferred_voice") or "en-US-AndrewNeural").strip()
@@ -306,7 +324,9 @@ def start_daily_podcast_job(
     podcast = Podcast(
         user_id=user_id,
         title=(
-            f"{' & '.join(topics[:2])}{' +' + str(len(topics) - 2) if len(topics) > 2 else ''} Briefing — "
+            f"{focus[:120]} — "
+            if focus
+            else f"{' & '.join(topics[:2])}{' +' + str(len(topics) - 2) if len(topics) > 2 else ''} Briefing — "
             if topics
             else "Newscast Daily Briefing — "
         )
@@ -319,7 +339,7 @@ def start_daily_podcast_job(
         requested_duration_minutes=dur,
         voice=selected_voice,
         narration_style=prefs.get("narration_style") or "Conversational",
-        topics_json=json.dumps(prefs.get("topics") or []),
+        topics_json=json.dumps([focus] if focus else (prefs.get("topics") or [])),
         generation_fingerprint=fingerprint,
     )
     db.session.add(podcast)
@@ -328,12 +348,12 @@ def start_daily_podcast_job(
     is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
     app_obj = current_app._get_current_object()
     if run_sync or is_serverless:
-        run_daily_podcast_pipeline(app_obj, podcast.id, user_id, dur, selected_voice, cluster_ids, topics)
+        run_daily_podcast_pipeline(app_obj, podcast.id, user_id, dur, selected_voice, cluster_ids, topics, focus)
         db.session.refresh(podcast)
     else:
         t = threading.Thread(
             target=run_daily_podcast_pipeline,
-            args=(app_obj, podcast.id, user_id, dur, selected_voice, cluster_ids, topics),
+            args=(app_obj, podcast.id, user_id, dur, selected_voice, cluster_ids, topics, focus),
             daemon=True,
         )
         t.start()

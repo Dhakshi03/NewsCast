@@ -9,6 +9,7 @@ import {
   parsePlaybackCommandLocally,
   startVoiceRecognition,
   trackRecognizer,
+  noteSpeechOutput,
 } from "./voice_commands.js";
 
 const SUGGESTIONS = [
@@ -70,7 +71,7 @@ class CueAgent {
       </div>
       <button id="cue-orb" class="cue-orb" aria-label="Ask Cue (Hey Cue)" aria-expanded="false" title="Ask Cue">
         <span class="cue-orb-ring"></span>
-        <span class="cue-orb-core">${icons.mic(22)}</span>
+        <span class="cue-orb-core">${icons.cue(26)}</span>
       </button>
     `;
     document.body.appendChild(root);
@@ -96,8 +97,8 @@ class CueAgent {
     });
     root.querySelector("#cue-close").addEventListener("click", () => this.hide());
     root.querySelector("#cue-mic").addEventListener("click", () => {
-      if (this.state === "listening") this.capture?.stop();
-      else this.listen();
+      if (this.state === "listening" && this.capture) this.capture.stop();
+      else this.listen(true);
     });
     root.querySelector("#cue-form").addEventListener("submit", (e) => {
       e.preventDefault();
@@ -176,9 +177,18 @@ class CueAgent {
   }
 
   /* ---------- Voice ---------- */
-  listen() {
-    if (this.state === "thinking" || this.state === "transcribing") return;
-    this.silenceSpeech();
+  listen(fromTap = false) {
+    if (this.state === "thinking") return;
+    if (this.state === "transcribing" && !fromTap) return;
+    if (this.capture) {
+      // A previous capture is still around (stuck or slow): drop it and start clean.
+      this.capture.cancel();
+      this.capture = null;
+    }
+    // Detach the reply's callbacks but let startVoiceRecognition stop the speech, so it knows to
+    // wait for the speaker to release the audio device before opening the mic.
+    this.silenceSpeech({ cancel: false });
+    this.setState("idle", "Getting the mic ready…");
     this.stopWake();
     this.duckVolume();
     this.lastInputWasVoice = true;
@@ -217,13 +227,14 @@ class CueAgent {
   }
 
   /** Stop any reply being read aloud without letting its end-callback restart listeners. */
-  silenceSpeech() {
+  silenceSpeech({ cancel = true } = {}) {
     if (this.currentUtter) {
       this.currentUtter.onend = this.currentUtter.onerror = this.currentUtter.onstart = null;
       this.currentUtter = null;
+      noteSpeechOutput();
       if (this.state === "speaking") this.setState("idle");
     }
-    window.speechSynthesis?.cancel();
+    if (cancel) window.speechSynthesis?.cancel();
   }
 
   duckVolume() {
@@ -253,9 +264,13 @@ class CueAgent {
     utter.rate = 1.03;
     const wasPlaying = player.getState().isPlaying;
     if (wasPlaying) this.duckVolume();
-    utter.onstart = () => this.setState("speaking");
+    utter.onstart = () => {
+      noteSpeechOutput();
+      this.setState("speaking");
+    };
     this.currentUtter = utter;
     utter.onend = utter.onerror = () => {
+      noteSpeechOutput();
       if (this.currentUtter === utter) this.currentUtter = null;
       this.restoreVolume();
       if (this.state === "speaking") this.setState("idle");
@@ -383,7 +398,7 @@ class CueAgent {
     const intro = `
       <div class="cue-msg cue">
         Hi${this.hooks?.getUserName?.() ? ` ${escapeHtml(this.hooks.getUserName().split(" ")[0])}` : ""}! I'm <strong>Cue</strong>.
-        I can make your podcast, change topics, control playback, open pages, or answer questions about the news.
+        I can make your podcast, change topics, control playback, open pages, or answer any question you have.
       </div>`;
     const chips = this.messages.length
       ? ""

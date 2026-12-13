@@ -49,6 +49,7 @@ def generate_podcast():
     force = bool(data.get("force", False))
     cluster_ids = data.get("cluster_ids")
     run_sync = bool(data.get("sync", False))
+    focus = str(data.get("focus") or "").strip()[:160] or None
 
     if topics is not None:
         if not isinstance(topics, list):
@@ -73,6 +74,7 @@ def generate_podcast():
         force=force,
         cluster_ids=cluster_ids,
         run_sync=run_sync,
+        focus=focus,
     )
     return jsonify({"podcast": serialize_podcast(podcast, include_details=(podcast.status == "completed")), "reused": reused}), 202 if podcast.status in {"pending", "processing"} else 200
 

@@ -1,3 +1,4 @@
+import re
 import json
 from datetime import datetime, timezone
 from backend.services.llm_client import get_llm_client
@@ -54,15 +55,24 @@ def generate_daily_podcast_script(clusters: list[dict], preferences: dict, durat
             "maintain strict factual neutrality, and never invent details not present in the provided stories. "
             f"Target total length: approximately {target_words} words ({duration_minutes} minutes)."
         )
+        focus = (preferences.get("focus") or "").strip()
+        scope_line = (
+            f"Create a focused episode for {today_label} about one story the listener asked for: \"{focus}\". "
+            "Cover only reporting about it: what happened, who is affected, how sources differ, and what comes next. "
+            "Go deeper rather than broader.\n"
+            if focus
+            else f"Create a daily briefing for {today_label} covering topics {', '.join(topics)}.\n"
+        )
         user_prompt = (
-            f"Create a daily briefing for {today_label} covering topics {', '.join(topics)}.\n"
+            scope_line +
             "Structure the podcast into:\n"
             "1. Introduction (segment_type='intro')\n"
             "2. Top stories & Additional developments (one segment per story, segment_type='story', referencing cluster_id)\n"
             "3. Context and analysis connecting themes across the stories (segment_type='analysis')\n"
             "4. Conclusion (segment_type='conclusion')\n\n"
             "Return JSON with:\n"
-            '- "title": episode title\n'
+            '- "title": a short, specific episode title (3-8 words) naming the one or two biggest stories, like a front-page headline. '
+            'No date, and do not use the words Newscast, briefing, daily or podcast. Example: "Fed Holds Rates as Chip Stocks Slide"\n'
             '- "description": 1-2 sentence episode description\n'
             '- "segments": array of {"segment_type": "intro"|"story"|"analysis"|"conclusion", '
             '"cluster_id": int or null, "headline": string, "short_summary": string, "script_text": string}\n\n'
@@ -91,7 +101,7 @@ def generate_daily_podcast_script(clusters: list[dict], preferences: dict, durat
                 )
             if any(s["script_text"] for s in enriched_segments):
                 return {
-                    "title": ai_result.get("title") or f"Newscast Daily Briefing — {today_label}",
+                    "title": _episode_title(ai_result.get("title"), selected),
                     "description": ai_result.get("description") or f"Personalised {duration_minutes}-minute briefing covering {', '.join(topics[:3])}.",
                     "segments": [s for s in enriched_segments if s["script_text"]],
                 }
@@ -106,11 +116,18 @@ def generate_daily_podcast_script(clusters: list[dict], preferences: dict, durat
         f"Here is your personalised {duration_minutes}-minute briefing tailored around {intro_topics}. "
         f"We've gathered and cross-checked today's key developments across {len(selected)} major stories so you can catch up quickly and explore deeper whenever something catches your interest."
     )
+    focus_topic = (preferences.get("focus") or "").strip()
+    if focus_topic:
+        intro_text = (
+            f"Welcome to Newscast for {today_label}. "
+            f"This {duration_minutes}-minute episode focuses on one story you asked about: {focus_topic}. "
+            f"We've pulled together {len(selected)} reports on it so you can see what happened and how sources describe it."
+        )
     segments.append(
         {
             "segment_type": "intro",
             "cluster_id": None,
-            "headline": f"Daily Briefing — {today_label}",
+            "headline": f"{focus_topic.capitalize()} — {today_label}" if focus_topic else f"Daily Briefing — {today_label}",
             "short_summary": f"Personalised {duration_minutes}-minute briefing across {intro_topics}.",
             "category": "Briefing",
             "source": "Newscast",
@@ -193,8 +210,28 @@ def generate_daily_podcast_script(clusters: list[dict], preferences: dict, durat
     )
 
     return {
-        "title": f"Newscast Daily Briefing — {today_label}",
-        "description": f"Personalised {duration_minutes}-minute news briefing covering {', '.join(topics[:4])}.",
+        "title": _episode_title(None, selected),
+        "description": f"Focused {duration_minutes}-minute episode on {preferences.get('focus')}." if preferences.get("focus") else f"Personalised {duration_minutes}-minute news briefing covering {', '.join(topics[:4])}.",
         "segments": segments,
     }
 
+
+
+def _shorten_headline(headline: str, limit: int = 60) -> str:
+    h = re.sub(r"\s+[-–—|]\s+[^-–—|]{2,40}$", "", (headline or "").strip())  # drop " - Source Name" suffixes
+    if len(h) <= limit:
+        return h
+    cut = h[:limit].rsplit(" ", 1)[0].rstrip(",;:")
+    return cut + "…"
+
+
+def _episode_title(ai_title, clusters: list[dict]) -> str:
+    """A title that says what's in the episode, e.g. 'Fed Holds Rates & more'. The date is shown separately."""
+    title = re.sub(r"\s+", " ", str(ai_title or "")).strip().strip('"\'“”')
+    if title and len(title) <= 80 and not re.search(r"\bnewscast\b|daily briefing", title, re.IGNORECASE):
+        return title
+    if clusters:
+        lead = _shorten_headline(clusters[0].get("title") or "")
+        if lead:
+            return f"{lead} & more" if len(clusters) > 1 else lead
+    return "Your News Briefing"

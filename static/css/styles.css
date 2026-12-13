@@ -1841,7 +1841,7 @@ a:hover {
     -webkit-backdrop-filter: blur(14px);
     border-top: 1px solid var(--border);
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     z-index: 45;
   }
 
@@ -1889,13 +1889,25 @@ a:hover {
 
   .toast { width: fit-content; max-width: 100%; text-align: center; }
 
-  /* Cue on phones: smaller orb, panel becomes a bottom sheet */
-  .cue-orb {
-    right: 16px;
-    width: 54px;
-    height: 54px;
-    --cue-bottom: calc(14px + var(--nav-h) + var(--mini-h) + var(--gen-h));
+  /* Cue on phones: docked, raised, in the middle of the bottom bar; panel becomes a bottom sheet */
+  .mob-nav-cue-slot {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-bottom: 0.25rem;
+    color: var(--text-secondary);
   }
+  .mob-nav-cue-slot small { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.02em; }
+  .cue-orb {
+    right: auto;
+    left: 50%;
+    width: 52px;
+    height: 52px;
+    margin-left: -26px;
+    --cue-bottom: calc(var(--safe-b) + 23px);
+    box-shadow: 0 6px 22px rgba(124, 131, 255, 0.5), 0 0 0 4px rgba(16, 19, 26, 0.94);
+  }
+  body:not(.is-authed) .cue-orb { display: none; }
 
   .cue-root.is-open .cue-orb { opacity: 0; pointer-events: none; transform: scale(0.6); }
 
@@ -1984,3 +1996,20 @@ a:hover {
 .story-card.skeleton i:nth-child(2) { width: 90%; height: 14px; }
 .story-card.skeleton i:nth-child(3) { width: 70%; }
 @keyframes shimmer { to { background-position: -200% 0; } }
+
+/* Placeholder when a story has no picture */
+.img-fallback {
+  display: flex;
+  align-items: flex-end;
+  padding: 0.7rem 0.8rem;
+  background:
+    radial-gradient(120% 90% at 100% 0%, hsl(var(--h, 228) 70% 55% / 0.55), transparent 60%),
+    linear-gradient(135deg, hsl(var(--h, 228) 45% 22%), hsl(calc(var(--h, 228) + 40) 40% 14%));
+}
+.img-fallback span {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.85);
+}

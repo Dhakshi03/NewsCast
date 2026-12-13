@@ -130,6 +130,45 @@ def _extract_image(entry, raw_html: str = "") -> str:
     return ""
 
 
+PAGE_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; NewscastBot/3.0; +https://newscast.local)",
+    "Accept": "text/html,application/xhtml+xml",
+}
+_META_IMAGE_RE = re.compile(
+    r"<meta[^>]+(?:property|name)=[\"'](?:og:image(?::secure_url)?|twitter:image(?::src)?)[\"'][^>]*>",
+    re.IGNORECASE,
+)
+_CONTENT_RE = re.compile(r"content=[\"']([^\"']+)[\"']", re.IGNORECASE)
+
+
+def fetch_preview_image(url: str, timeout: float = 3.5) -> str:
+    """The image a link preview would show (og:image / twitter:image), read from the page's <head>."""
+    if not url or "news.google.com" in url:
+        return ""
+    try:
+        with requests.get(url, headers=PAGE_HEADERS, timeout=timeout, stream=True, allow_redirects=True) as resp:
+            if resp.status_code != 200 or "html" not in resp.headers.get("Content-Type", ""):
+                return ""
+            head = b""
+            for chunk in resp.iter_content(16384):
+                head += chunk
+                if b"</head>" in head.lower() or len(head) > 400_000:
+                    break
+        html = head.decode(resp.encoding or "utf-8", errors="ignore")
+        for tag in _META_IMAGE_RE.findall(html):
+            m = _CONTENT_RE.search(tag)
+            if m:
+                img = m.group(1).strip().replace("&amp;", "&")
+                if img.startswith("//"):
+                    img = "https:" + img
+                # Skip site-wide logos/default share images: a placeholder looks better than a logo.
+                if img.startswith("http") and not re.search(r"og-image|logo|default|placeholder|/theme/|favicon", img, re.I):
+                    return img[:990]
+    except Exception:
+        pass
+    return ""
+
+
 def fetch_rss_feed(url: str, source_name: str, category: str, geo_tag: str = "Worldwide", limit: int = 8) -> list[dict]:
     items = []
     try:
@@ -331,6 +370,50 @@ def collect_news_for_preferences(topics: list[str], geo_coverage: Optional[dict]
             except Exception:
                 pass
 
+    return _save_article_dicts(collected_dicts)
+
+
+STOPWORDS = set("a an the of on in at to for and or about from with by is are was were be been being this that these those its it's their his her new latest news story stories podcast episode".split())
+
+
+def focus_keywords(query: str) -> list[str]:
+    words = re.findall(r"[a-z0-9]+", (query or "").lower())
+    return [w for w in words if len(w) > 2 and w not in STOPWORDS]
+
+
+def collect_news_for_query(query: str, days: int = 7, limit: int = 14) -> list[NewsArticle]:
+    """Recent reporting about one specific story/event, ranked by how well it matches the request."""
+    q = quote_plus(query.strip()[:150])
+    feeds = [
+        (f"https://news.google.com/rss/search?q={q}+when:{days}d&hl=en-US&gl=US&ceid=US:en", "Worldwide"),
+        (f"https://news.google.com/rss/search?q={q}+when:{days}d&hl=en-IN&gl=IN&ceid=IN:en", "India"),
+    ]
+    label = query.strip()[:90]
+    collected = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for fut in as_completed([pool.submit(fetch_rss_feed, url, "Google News", label, geo, limit) for url, geo in feeds]):
+            try:
+                collected.extend(fut.result() or [])
+            except Exception:
+                pass
+    keywords = focus_keywords(query)
+    seen = set()
+    scored = []
+    for item in collected:
+        key = re.sub(r"\W+", " ", item["headline"].lower()).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        text = f"{item['headline']} {item.get('description', '')}".lower()
+        score = sum(1 for k in keywords if k in text)
+        # Require a real match: at least half the meaningful words (min 1) must appear.
+        if score >= max(1, (len(keywords) + 1) // 2):
+            scored.append((score, item))
+    scored.sort(key=lambda x: -x[0])
+    return _save_article_dicts([item for _, item in scored[:limit]])
+
+
+def _save_article_dicts(collected_dicts: list[dict]) -> list[NewsArticle]:
     saved_articles = []
     for item in collected_dicts:
         existing = NewsArticle.query.filter_by(original_url=item["original_url"]).first()

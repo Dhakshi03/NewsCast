@@ -86,14 +86,25 @@ def _match_voice(text: str, voices: list[dict]) -> Optional[str]:
     return None
 
 
+NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30,
+    "forty": 40, "forty five": 45, "a couple of": 2, "a few": 3,
+}
+NUMBER_WORD_RE = re.compile(
+    r"\b(" + "|".join(sorted((re.escape(k) for k in NUMBER_WORDS), key=len, reverse=True)) + r")(?=[\s-]*min)"
+)
+
+
 def _parse_generate(low: str, voices: list[dict]) -> Optional[dict]:
-    wants_generate = re.search(r"\b(generate|create|make|build|prepare|produce|cook up|whip up)\b", low)
+    low = NUMBER_WORD_RE.sub(lambda m: str(NUMBER_WORDS[m.group(1)]), low.replace("-", " "))
+    wants_generate = re.search(r"\b(generate|create|make|build|prepare|produce|cook up|whip up|give me|i want|get me)\b", low)
     about_podcast = re.search(r"\b(podcast|briefing|episode|bulletin|news ?cast|rundown)\b", low)
-    if not (wants_generate and about_podcast):
+    if not about_podcast or not (wants_generate or len(low.split()) <= 6):
         return None
 
     duration = None
-    dur = re.search(r"(\d+)\s*[- ]?\s*(?:min|minute)", low)
+    dur = re.search(r"(\d+)\s*(?:min|mins|minute|minutes)\b", low)
     if dur:
         duration = max(1, min(45, int(dur.group(1))))
 
@@ -105,10 +116,26 @@ def _parse_generate(low: str, voices: list[dict]) -> Optional[dict]:
             low,
         )
         if m:
+            phrase = m.group(1).strip(" .?!")
+            if len(phrase.split()) >= 4 and not any(a in phrase for a in TOPIC_ALIASES if len(a) > 3 and phrase == a):
+                # "a podcast about the passport details of politicians being exposed": one specific story.
+                return {
+                    "action": "generate_podcast",
+                    "params": {"topics": None, "focus": phrase, "duration_minutes": duration, "voice": _match_voice(low, voices), "force": False},
+                    "reply": f"On it! Making an episode about {phrase}.",
+                }
             parts = [_normalize_topic(p) for p in re.split(r",|\band\b|&|\bplus\b", m.group(1))]
             parts = [p for p in parts if p]
             if parts:
                 topics = list(dict.fromkeys(parts))
+        if not topics:
+            # "a 3 minute sports briefing": known topics named anywhere in the request.
+            found = []
+            for alias, name in sorted(TOPIC_ALIASES.items(), key=lambda kv: -len(kv[0])):
+                if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", low) and name not in found:
+                    found.append(name)
+            negated = {TOPIC_ALIASES[a] for a in TOPIC_ALIASES if re.search(rf"\b(?:no|not|without|except|skip)\s+{re.escape(a)}\b", low)}
+            topics = [t for t in found if t not in negated] or None
 
     voice = _match_voice(low, voices)
     force = bool(re.search(r"\b(fresh|new one|another|again|regenerate)\b", low))
@@ -211,14 +238,17 @@ def _parse_keywords(text: str, voices: list[dict]) -> Optional[dict]:
 
 CAPABILITIES = """What Cue can do inside Newscast:
 - generate_podcast: make a NEW audio news briefing from the LATEST news (collected right now from live feeds).
-  Options: topics (any topics), duration_minutes (1-45), voice (one of the listed voice ids). Unset options use the user's saved defaults.
+  Options: topics (broad categories), focus (ONE specific story/event/person to build the whole episode around,
+  found by searching recent news), duration_minutes (1-45), voice (one of the listed voice ids). Unset options use the user's saved defaults.
   It CANNOT make a briefing for a past or future date, and cannot fetch old news archives.
 - deep_dive: research one story/topic in depth (article + optional long podcast). Works for any subject, including past events, using current reporting about it.
 - navigate: open a page. Routes: dashboard (Today's briefing), discover (news feed), my-podcasts (library), my-deep-dives, settings, player.
 - playback: control the episode that is playing: pause, resume, next_story, prev_story, repeat_story, rewind_15, forward_15, set_speed (0.5-2.0).
 - play_latest: play the most recent finished episode.
-- answer_news: answer a question about current news (the server will ground it in today's stories).
-- reply: talk directly: answer questions about Cue/the app, ask a short clarifying question when the request is ambiguous,
+- answer: answer ANY question: current events, general knowledge, explanations, definitions, how-tos, advice, opinions on the news.
+  Set search to a short news-search phrase when the answer depends on recent or current events (else null), and
+  about_episode to true only when they ask about the episode/story they are listening to right now ("this", "that story").
+- reply: talk directly: small talk, questions about Cue/the app, a short clarifying question when the request is ambiguous,
   or explain politely when something isn't possible and offer the closest thing you CAN do."""
 
 
@@ -242,19 +272,21 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
     system = (
         "You are Cue, the voice assistant of Newscast, a personalised AI news-podcast app. "
         "Decide what the user wants and respond with ONE JSON object:\n"
-        '{"action": "generate_podcast|deep_dive|navigate|playback|play_latest|answer_news|reply", '
-        '"topics": [..] or null, "duration_minutes": int or null, "voice": voice id or null, "force_new": bool, '
-        '"topic": string or null, "route": string or null, "playback_action": string or null, "speed": number or null, '
+        '{"action": "generate_podcast|deep_dive|navigate|playback|play_latest|answer|reply", '
+        '"topics": [..] or null, "focus": string or null, "duration_minutes": int or null, "voice": voice id or null, "force_new": bool, '
+        '"search": string or null, "about_episode": bool, "topic": string or null, "route": string or null, "playback_action": string or null, "speed": number or null, '
         '"reply": "one or two short, warm, spoken-style sentences (no markdown) saying what you are doing, or your answer"}\n\n'
         f"{CAPABILITIES}\n\n"
         "Rules: Read the WHOLE request, including dates, conditions and negations. A polite question like 'can you make my podcast' is a request. "
         "If they ask for something impossible (e.g. a podcast for a specific past date), use action reply: say clearly it isn't possible and why in a few words, "
         "and offer the closest alternative (today's briefing, or a deep dive on that period's story). "
         "Use the conversation so far for follow-ups like 'make it 10 minutes instead' or 'yes, do that'. "
+        "If they want an episode about a specific story, event, person or incident (e.g. 'politicians' passport details being leaked'), "
+        "put a short news-search phrase for it in focus (e.g. 'politicians passport details leak') and leave topics null; never widen it into a broad topic. "
         "Fill topics/duration_minutes/voice ONLY with what the user asked for (map descriptions like 'British female' to a voice id); "
         "leave them null to keep defaults. force_new is true only if they explicitly ask for a fresh/another/regenerated episode. "
-        "'Tell me more', 'explain' or any question about a story is answer_news; use deep_dive only when they ask for a deep dive or in-depth research. "
-        "Never invent news facts in reply; use answer_news for news questions."
+        "Any question (news or not) is answer; 'tell me more' or 'explain' about a story is answer too. Use deep_dive only when they ask for a deep dive or in-depth research. "
+        "Never state news facts in reply; use answer for those."
     )
     user = (
         f"Today's date: {context.get('today') or 'unknown'}\n"
@@ -279,9 +311,12 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
         except (TypeError, ValueError):
             dur = None
         voice = data.get("voice") if any(v["id"] == data.get("voice") for v in voices) else None
+        focus = str(data.get("focus") or "").strip()[:160] or None
+        if focus:
+            topics = None
         return {
             "action": "generate_podcast",
-            "params": {"topics": topics, "duration_minutes": dur, "voice": voice, "force": bool(data.get("force_new"))},
+            "params": {"topics": topics, "focus": focus, "duration_minutes": dur, "voice": voice, "force": bool(data.get("force_new"))},
             "reply": reply or "Generating your briefing.",
         }
     if action == "navigate" and data.get("route") in ROUTES:
@@ -300,13 +335,14 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
         return {"action": "deep_dive", "topic": str(data["topic"]), "reply": reply or "Setting up a deep dive."}
     if action == "reply" and reply:
         return {"action": "reply", "reply": reply}
-    if action == "answer_news":
-        return {"action": "answer"}
+    if action in ("answer", "answer_news"):
+        search = str(data.get("search") or "").strip()[:150] or None
+        return {"action": "answer", "search": search, "about_episode": bool(data.get("about_episode"))}
     return None
 
 
 def _generation_summary(params: dict, voices: list[dict], prefs: dict) -> str:
-    topics = params.get("topics") or prefs.get("topics") or []
+    topics = [params["focus"]] if params.get("focus") else (params.get("topics") or prefs.get("topics") or [])
     dur = params.get("duration_minutes") or prefs.get("podcast_duration_minutes") or 5
     voice_id = params.get("voice") or prefs.get("preferred_voice")
     voice = next((v["name"] for v in voices if v["id"] == voice_id), "Andrew")
@@ -337,51 +373,63 @@ def _recent_clusters(limit: int = 15):
     )
 
 
-def answer_general_news_question(question: str) -> dict:
-    """Answer a free-form question when no podcast story is in context, grounded in today's clustered stories."""
+def answer_general_news_question(
+    question: str, search: Optional[str] = None, history: Optional[list] = None, today: str = ""
+) -> dict:
+    """Answer any question. Uses today's stories or a fresh news search when it's about current events,
+    and general knowledge otherwise."""
+    from backend.services.news_collector import collect_news_for_query, focus_keywords
     from backend.services.news_intelligence import serialize_cluster
 
     clusters = [serialize_cluster(c, include_articles=True) for c in _recent_clusters()]
-    if not clusters:
-        return {
-            "answer": "I don't have today's news loaded yet. Open News and tap Refresh, then ask me again.",
-            "sources": [],
-        }
-
-    words = {w for w in re.findall(r"[a-z0-9]{3,}", question.lower())} - {
-        "what", "whats", "the", "today", "news", "about", "tell", "with", "happening", "latest", "biggest", "story", "stories", "any", "there",
-    }
+    words = set(focus_keywords(search or question)) - {"what", "whats", "today", "tell", "happening", "biggest", "any", "there"}
 
     def score(c):
         text = f"{c.get('title', '')} {c.get('summary', '')} {c.get('category', '')}".lower()
         return sum(1 for w in words if w in text)
 
-    ranked = sorted(clusters, key=score, reverse=True) if words else clusters
-    focus = [c for c in ranked if score(c) > 0][:4] if words else []
-    context_set = focus or clusters[:8]
+    matched = [c for c in sorted(clusters, key=score, reverse=True) if score(c) >= (max(1, len(words) // 2) if search else max(2, len(words) // 2))][:4] if words else []
+    news_items = [
+        {"title": c["title"], "summary": (c.get("summary") or "")[:600], "source": c.get("primary_source", ""),
+         "sources": (c.get("sources") or [])[:1]}
+        for c in matched
+    ]
+    if search and len(news_items) < 2:
+        try:
+            for a in collect_news_for_query(search, days=14, limit=6):
+                news_items.append({"title": a.headline, "summary": (a.description or "")[:500], "source": a.source,
+                                   "sources": [{"source": a.source, "headline": a.headline, "original_url": a.original_url}]})
+        except Exception:
+            pass
+    if not news_items and not search and re.search(r"\b(news|headlines|today|happening|top stories)\b", question.lower()):
+        news_items = [{"title": c["title"], "summary": (c.get("summary") or "")[:400], "source": c.get("primary_source", ""),
+                       "sources": (c.get("sources") or [])[:1]} for c in clusters[:6]]
 
     client = get_llm_client()
     if client.is_configured():
-        ctx = "\n\n".join(
-            f"[{i + 1}] {c['title']} ({c.get('category', '')}; {c.get('source_count', 1)} sources)\n{(c.get('summary') or '')[:600]}"
-            for i, c in enumerate(context_set)
-        )
+        ctx = "\n\n".join(f"[{i + 1}] {n['title']} ({n['source']})\n{n['summary']}" for i, n in enumerate(news_items[:6]))
         system = (
-            "You are Cue, the friendly voice assistant in the Newscast app. Answer in 2-4 short sentences suitable for being read aloud. "
-            "Use ONLY the news stories provided. If they don't cover the question, say so briefly and suggest a deep dive. No markdown."
+            "You are Cue, the friendly, knowledgeable voice assistant in the Newscast app. Answer the user's question directly "
+            "in 2-5 short sentences that sound natural read aloud. No markdown or lists. "
+            "If news reports are provided and relevant, base current facts on them and mention the source naturally. "
+            "Otherwise answer from your own knowledge. For fast-changing facts you can't confirm from the reports, say briefly that it may have changed. "
+            "Never make up news events."
         )
-        text = client.generate_text(system, f"Today's stories:\n{ctx}\n\nQuestion: {question}", temperature=0.3, max_tokens=400)
+        user = (
+            f"Today's date: {today or 'unknown'}\n"
+            f"Conversation so far:\n{_format_history(history)}\n\n"
+            + (f"Recent news reports:\n{ctx}\n\n" if ctx else "No news reports matched this question.\n\n")
+            + f"Question: {question}"
+        )
+        text = client.generate_text(system, user, temperature=0.3, max_tokens=500)
         if text:
-            sources = []
-            for c in context_set[:3]:
-                for s in (c.get("sources") or [])[:1]:
-                    sources.append(s)
+            sources = [s for n in news_items[:3] for s in n["sources"]] if news_items else []
             return {"answer": text.strip(), "sources": sources}
 
-    if focus:
-        top = focus[0]
-        answer = f"{top['title']}. {(top.get('summary') or '').strip()[:400]}"
-        return {"answer": answer, "sources": (top.get("sources") or [])[:3]}
-
-    lines = [f"{i + 1}. {c['title']}" for i, c in enumerate(clusters[:4])]
-    return {"answer": "Here are today's top stories:\n" + "\n".join(lines), "sources": []}
+    if news_items:
+        top = news_items[0]
+        return {"answer": f"{top['title']}. {top['summary'][:400]}", "sources": top["sources"]}
+    if clusters:
+        lines = [f"{i + 1}. {c['title']}" for i, c in enumerate(clusters[:4])]
+        return {"answer": "I can't look that up right now. Here are today's top stories:\n" + "\n".join(lines), "sources": []}
+    return {"answer": "I can't answer that right now. Please try again in a moment.", "sources": []}
