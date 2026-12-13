@@ -188,7 +188,12 @@ function micErrorMessage(code) {
  * stop()   - finish now and use what was heard
  * cancel() - throw it away, no callbacks
  */
-export function startVoiceRecognition({ onResult, onStatus, onError, onInterim, onLevel } = {}) {
+/**
+ * autoStop: true  = stop by itself after a pause (old behaviour, used by other screens).
+ *           false = keep listening until stop() is called (Cue: the user taps mic/send to finish).
+ * onResult(text, { byUser }) - byUser is true when stop() ended the capture.
+ */
+export function startVoiceRecognition({ onResult, onStatus, onError, onInterim, onLevel, autoStop = true } = {}) {
   stopActiveVoiceCapture();
   if (!SpeechRec && !canRecordAudio()) {
     onError?.("Voice input isn't available in this browser. Type your request instead.");
@@ -203,7 +208,8 @@ export function startVoiceRecognition({ onResult, onStatus, onError, onInterim, 
   let inner = null;
   const guard = (fn) => (...args) => !cancelled && fn?.(...args);
   const cb = {
-    result: guard(onResult),
+    autoStop,
+    result: guard((text) => onResult?.(text, { byUser: stopRequested })),
     status: guard(onStatus),
     error: guard(onError),
     interim: guard(onInterim),
@@ -239,7 +245,7 @@ export function startVoiceRecognition({ onResult, onStatus, onError, onInterim, 
 function startWebSpeech(cb, attempt) {
   const recognition = trackRecognizer(new SpeechRec());
   recognition.lang = navigator.language?.startsWith("en") ? navigator.language : "en-US";
-  recognition.continuous = false;
+  recognition.continuous = !cb.autoStop;
   recognition.interimResults = true;
   recognition.maxAlternatives = 1;
 
@@ -300,7 +306,7 @@ function startWebSpeech(cb, attempt) {
     cb.status("listening");
     maxTimer = setTimeout(() => {
       try { recognition.stop(); } catch (_) {}
-    }, 20000);
+    }, cb.autoStop ? 20000 : 45000);
   };
   recognition.onspeechstart = () => {
     heardSpeech = true;
@@ -371,7 +377,9 @@ function startRecorder(cb) {
   let sourceNode = null;
   let rafId = null;
   let partialTimer = null;
-  let spoke = false;
+  let spoke = false; // real speech detected (not just noise)
+  let levelWorks = false;
+  let lastVoiceAt = 0; // false if the level analyser couldn't run (then we can't judge silence)
   let finalizing = false;
   let hardTimer = null;
   const chunks = [];
@@ -409,6 +417,8 @@ function startRecorder(cb) {
     if (cancelled || stopRequested) {
       cleanup();
       cb.status("idle");
+      if (activeCapture === controller) activeCapture = null;
+      if (!cancelled) cb.error(micErrorMessage("no-speech")); // tapped stop before the mic opened
       return;
     }
 
@@ -424,7 +434,8 @@ function startRecorder(cb) {
       if (activeCapture === controller) activeCapture = null;
       if (cancelled) return;
       const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-      if (blob.size < 1200) {
+      // Never send silence: speech-to-text models invent words for empty audio.
+      if (blob.size < 1200 || (levelWorks && !spoke)) {
         cb.status("idle");
         cb.error(micErrorMessage("no-speech"));
         return;
@@ -449,11 +460,14 @@ function startRecorder(cb) {
     // Live preview: every ~1.5s while the user is talking, transcribe what's been recorded so far.
     let partialInFlight = false;
     let lastPartialBytes = 0;
+    let lastPartialAt = 0;
     partialTimer = setInterval(async () => {
       if (!spoke || partialInFlight || finalizing || cancelled || recorder.state !== "recording") return;
       const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
       if (blob.size < 4000 || blob.size - lastPartialBytes < 3000) return;
+      if (levelWorks && lastVoiceAt <= lastPartialAt) return; // nothing new said since the last preview
       partialInFlight = true;
+      lastPartialAt = performance.now();
       lastPartialBytes = blob.size;
       try {
         const form = new FormData();
@@ -482,29 +496,44 @@ function startRecorder(cb) {
       const t0 = performance.now();
       let lastLoud = t0;
       let lastLevelAt = 0;
+      let lastTick = t0;
+      let loudMs = 0;
+      let floor = Infinity; // quietest level heard: the room's background noise
       const tick = () => {
         if (recorder.state !== "recording") return;
         analyser.getByteTimeDomainData(buf);
         let peak = 0;
         for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
         const now = performance.now();
+        const dt = Math.min(100, now - lastTick);
+        lastTick = now;
+        levelWorks = true;
+        floor = Math.min(floor, Math.max(1, peak));
+        const threshold = Math.min(30, Math.max(9, floor * 2.5));
         if (now - lastLevelAt > 60) {
           lastLevelAt = now;
           cb.level(Math.min(1, peak / 70));
         }
-        if (peak > 10) {
-          spoke = true;
+        if (peak > threshold) {
+          loudMs += dt;
           lastLoud = now;
+          lastVoiceAt = now;
+          if (loudMs > 220) spoke = true; // a quarter second of voice, not a click or bump
         }
-        if ((spoke && now - lastLoud > 1300) || (!spoke && now - t0 > 6000)) {
-          controller.stop();
+        if (cb.autoStop) {
+          if ((spoke && now - lastLoud > 1300) || (!spoke && now - t0 > 6000)) {
+            controller.stop();
+            return;
+          }
+        } else if (!spoke && now - t0 > 15000) {
+          controller.stop(); // nobody's talking: don't leave the mic open
           return;
         }
         rafId = requestAnimationFrame(tick);
       };
       rafId = requestAnimationFrame(tick);
     } catch (_) {}
-    hardTimer = setTimeout(() => controller.stop(), 15000);
+    hardTimer = setTimeout(() => controller.stop(), cb.autoStop ? 15000 : 60000);
   })();
 
   return controller;

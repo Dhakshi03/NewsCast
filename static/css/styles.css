@@ -2027,3 +2027,6 @@ a:hover {
   text-transform: uppercase;
   color: rgba(255, 255, 255, 0.85);
 }
+
+/* Words appearing in the box while dictating */
+.cue-input.is-dictating { border-color: var(--accent-2); color: #cfeee6; }

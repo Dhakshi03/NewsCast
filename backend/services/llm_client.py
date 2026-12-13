@@ -126,9 +126,10 @@ class LLMClient:
                             "parts": [
                                 {
                                     "text": (
-                                        "Transcribe this short voice command exactly as spoken, in English. "
+                                        "Transcribe the spoken words in this recording exactly as spoken, in English. "
                                         "Return only the transcript text with no quotes or commentary. "
-                                        "If there is no intelligible speech, return an empty string."
+                                        "If the recording is silent, only noise, or has no clear speech, return exactly NO_SPEECH. "
+                                        "Never guess or invent words."
                                     )
                                 },
                                 {"inline_data": {"mime_type": mime, "data": base64.b64encode(audio_bytes).decode("ascii")}},
@@ -145,6 +146,8 @@ class LLMClient:
                     return None
                 parts = candidates[0].get("content", {}).get("parts", [])
                 text = "".join(p.get("text", "") for p in parts).strip().strip('"')
+                if "NO_SPEECH" in text.upper().replace(" ", "_"):
+                    return ""
                 return text or None
 
             if self.provider in {"openai", "groq"} or self.base_url:

@@ -98,11 +98,12 @@ class CueAgent {
     });
     root.querySelector("#cue-close").addEventListener("click", () => this.hide());
     root.querySelector("#cue-mic").addEventListener("click", () => {
-      if (this.state === "listening" && this.capture) this.capture.stop();
-      else this.listen(true);
+      if (this.capture && this.state !== "transcribing") this.finishDictation();
+      else if (!this.capture) this.listen(true);
     });
     root.querySelector("#cue-form").addEventListener("submit", (e) => {
       e.preventDefault();
+      if (this.capture) return this.finishDictation();
       const text = this.input.value.trim();
       if (!text) return;
       this.input.value = "";
@@ -170,8 +171,7 @@ class CueAgent {
     if (this.capture) {
       this.capture.cancel();
       this.capture = null;
-      this.live?.classList.add("hidden");
-      this.restoreVolume();
+      this.endDictationUi();
       this.setState("idle");
     }
     this.silenceSpeech();
@@ -213,39 +213,61 @@ class CueAgent {
     this.liveText.textContent = "";
     this.live.style.setProperty("--lvl", "0");
     this.live.classList.remove("hidden");
-    // startVoiceRecognition waits for speech output / the wake listener to release the mic.
+    this.input.value = "";
+    this.input.classList.add("is-dictating");
+    this.autosize();
+    // Dictation: words appear in the box; nothing is sent until the user taps the mic or send.
     const capture = startVoiceRecognition({
+      autoStop: false,
       onStatus: (s) => {
-        if (s === "listening") this.setState("listening");
+        if (s === "listening") this.setState("listening", "Listening… tap the mic or send when you're done");
         else if (s === "transcribing") this.setState("transcribing");
         else if (this.state === "listening" || this.state === "transcribing") this.setState("idle");
       },
       onInterim: (t) => {
-        this.liveText.textContent = t;
+        this.input.value = t.replace(/…$/, "");
+        this.autosize();
       },
       onLevel: (v) => {
         this.live.style.setProperty("--lvl", v.toFixed(2));
       },
-      onResult: (t) => {
+      onResult: (t, { byUser } = {}) => {
         if (this.capture === capture) this.capture = null;
-        this.live.classList.add("hidden");
-        this.restoreVolume();
-        this.handle(t);
+        this.endDictationUi();
+        if (byUser) {
+          this.input.value = "";
+          this.autosize();
+          this.handle(t);
+        } else {
+          // Stopped on its own (time limit): keep the words in the box for the user to send or edit.
+          this.input.value = t;
+          this.autosize();
+          this.setState("idle", "Tap send when you're ready");
+        }
       },
       onError: (msg) => {
         if (this.capture === capture) this.capture = null;
-        this.live.classList.add("hidden");
-        this.restoreVolume();
-        this.setState("idle");
-        this.push({ role: "cue", text: msg, kind: "error" });
+        this.endDictationUi();
+        this.setState("idle", /catch anything|didn't catch/i.test(msg) ? "I didn't hear anything. Tap the mic to try again." : undefined);
+        if (!/catch anything|didn't catch/i.test(msg)) this.push({ role: "cue", text: msg, kind: "error" });
         this.ensureWake();
       },
     });
     this.capture = capture;
-    if (!capture) {
-      this.live.classList.add("hidden");
-      this.restoreVolume();
-    }
+    if (!capture) this.endDictationUi();
+  }
+
+  /** User tapped mic/send while dictating: finish, transcribe the whole thing, then send it. */
+  finishDictation() {
+    if (!this.capture) return;
+    this.setState("transcribing", "Catching that…");
+    this.capture.stop();
+  }
+
+  endDictationUi() {
+    this.live.classList.add("hidden");
+    this.input.classList.remove("is-dictating");
+    this.restoreVolume();
   }
 
   /** Stop any reply being read aloud without letting its end-callback restart listeners. */
