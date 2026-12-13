@@ -125,7 +125,11 @@ def transcribe():
     client = get_llm_client()
     if not client.is_configured():
         return jsonify({"error": "Voice transcription needs an LLM API key on the server. Type your request instead."}), 503
-    text = client.transcribe_audio(blob, audio.mimetype or "audio/webm")
+    partial = request.form.get("partial") == "1"
+    text = client.transcribe_audio(blob, audio.mimetype or "audio/webm", quick=partial)
+    if partial:
+        # Live preview while the user is still talking: best effort, never an error.
+        return jsonify({"transcript": text or "", "partial": True})
     if text is None:
         return jsonify({"error": "Couldn't transcribe that. Try again or type your request."}), 502
     return jsonify({"transcript": text})

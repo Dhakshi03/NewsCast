@@ -112,7 +112,7 @@ class LLMClient:
                     return None
             return None
 
-    def transcribe_audio(self, audio_bytes: bytes, mime_type: str = "audio/webm") -> Optional[str]:
+    def transcribe_audio(self, audio_bytes: bytes, mime_type: str = "audio/webm", quick: bool = False) -> Optional[str]:
         """Server-side speech-to-text fallback for browsers without working Web Speech recognition."""
         if not self.api_key or not audio_bytes:
             return None
@@ -137,7 +137,8 @@ class LLMClient:
                     ],
                     "generationConfig": {"temperature": 0.0, "maxOutputTokens": 300},
                 }
-                resp = self._gemini_post(payload, timeout=30)
+                # quick = live preview: one short attempt, no retries (the final transcript does the retrying).
+                resp = self._gemini_post(payload, timeout=8 if quick else 30, _retried=quick)
                 resp.raise_for_status()
                 candidates = resp.json().get("candidates") or []
                 if not candidates:

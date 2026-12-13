@@ -1,4 +1,4 @@
-const CACHE_NAME = "newscast-shell-v8";
+const CACHE_NAME = "newscast-shell-v9";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",

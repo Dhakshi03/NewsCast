@@ -188,7 +188,7 @@ function micErrorMessage(code) {
  * stop()   - finish now and use what was heard
  * cancel() - throw it away, no callbacks
  */
-export function startVoiceRecognition({ onResult, onStatus, onError, onInterim } = {}) {
+export function startVoiceRecognition({ onResult, onStatus, onError, onInterim, onLevel } = {}) {
   stopActiveVoiceCapture();
   if (!SpeechRec && !canRecordAudio()) {
     onError?.("Voice input isn't available in this browser. Type your request instead.");
@@ -207,6 +207,7 @@ export function startVoiceRecognition({ onResult, onStatus, onError, onInterim }
     status: guard(onStatus),
     error: guard(onError),
     interim: guard(onInterim),
+    level: guard(onLevel),
   };
 
   const outer = {
@@ -369,12 +370,16 @@ function startRecorder(cb) {
   let recorder = null;
   let sourceNode = null;
   let rafId = null;
+  let partialTimer = null;
+  let spoke = false;
+  let finalizing = false;
   let hardTimer = null;
   const chunks = [];
 
   const cleanup = () => {
     if (rafId) cancelAnimationFrame(rafId);
     clearTimeout(hardTimer);
+    clearInterval(partialTimer);
     stream?.getTracks().forEach((t) => t.stop());
     try { sourceNode?.disconnect(); } catch (_) {}
   };
@@ -413,6 +418,8 @@ function startRecorder(cb) {
     recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     recorder.ondataavailable = (e) => e.data?.size && chunks.push(e.data);
     recorder.onstop = async () => {
+      finalizing = true;
+      cb.level(0);
       cleanup();
       if (activeCapture === controller) activeCapture = null;
       if (cancelled) return;
@@ -439,6 +446,29 @@ function startRecorder(cb) {
     recorder.start(250);
     cb.status("listening");
 
+    // Live preview: every ~1.5s while the user is talking, transcribe what's been recorded so far.
+    let partialInFlight = false;
+    let lastPartialBytes = 0;
+    partialTimer = setInterval(async () => {
+      if (!spoke || partialInFlight || finalizing || cancelled || recorder.state !== "recording") return;
+      const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      if (blob.size < 4000 || blob.size - lastPartialBytes < 3000) return;
+      partialInFlight = true;
+      lastPartialBytes = blob.size;
+      try {
+        const form = new FormData();
+        form.append("audio", blob, "partial.webm");
+        form.append("partial", "1");
+        const res = await apiRequest("/api/assistant/transcribe", { method: "POST", body: form });
+        const text = (res.transcript || "").trim();
+        if (text && !finalizing && !cancelled) cb.interim(`${text}…`);
+      } catch (_) {
+        // previews are best effort
+      } finally {
+        partialInFlight = false;
+      }
+    }, 1500);
+
     // Auto-stop: after ~1.3s of silence once speech started, 6s if nothing said, 15s max.
     try {
       if (!sharedAudioCtx) unlockAudioContext();
@@ -450,14 +480,18 @@ function startRecorder(cb) {
       sourceNode.connect(analyser);
       const buf = new Uint8Array(analyser.fftSize);
       const t0 = performance.now();
-      let spoke = false;
       let lastLoud = t0;
+      let lastLevelAt = 0;
       const tick = () => {
         if (recorder.state !== "recording") return;
         analyser.getByteTimeDomainData(buf);
         let peak = 0;
         for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
         const now = performance.now();
+        if (now - lastLevelAt > 60) {
+          lastLevelAt = now;
+          cb.level(Math.min(1, peak / 70));
+        }
         if (peak > 10) {
           spoke = true;
           lastLoud = now;

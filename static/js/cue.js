@@ -58,7 +58,7 @@ class CueAgent {
           <button id="cue-close" class="cue-icon-btn" aria-label="Close Cue">${icons.close(18)}</button>
         </div>
         <div id="cue-feed" class="cue-feed" aria-live="polite"></div>
-        <div id="cue-live" class="cue-live hidden"></div>
+        <div id="cue-live" class="cue-live hidden"><span class="cue-meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="cue-live-text"></span></div>
         <form id="cue-form" class="cue-form" autocomplete="off">
           <textarea id="cue-input" class="cue-input" rows="1" placeholder="Ask Cue anything…" aria-label="Message Cue" enterkeyhint="send"></textarea>
           <button id="cue-mic" type="button" class="cue-mic" aria-label="Speak to Cue">${icons.mic(20)}</button>
@@ -80,6 +80,7 @@ class CueAgent {
     this.orb = root.querySelector("#cue-orb");
     this.feed = root.querySelector("#cue-feed");
     this.live = root.querySelector("#cue-live");
+    this.liveText = root.querySelector(".cue-live-text");
     this.input = root.querySelector("#cue-input");
     this.statusEl = root.querySelector("#cue-status");
 
@@ -209,7 +210,8 @@ class CueAgent {
     this.stopWake();
     this.duckVolume();
     this.lastInputWasVoice = true;
-    this.live.textContent = "";
+    this.liveText.textContent = "";
+    this.live.style.setProperty("--lvl", "0");
     this.live.classList.remove("hidden");
     // startVoiceRecognition waits for speech output / the wake listener to release the mic.
     const capture = startVoiceRecognition({
@@ -219,7 +221,10 @@ class CueAgent {
         else if (this.state === "listening" || this.state === "transcribing") this.setState("idle");
       },
       onInterim: (t) => {
-        this.live.textContent = t;
+        this.liveText.textContent = t;
+      },
+      onLevel: (v) => {
+        this.live.style.setProperty("--lvl", v.toFixed(2));
       },
       onResult: (t) => {
         if (this.capture === capture) this.capture = null;
