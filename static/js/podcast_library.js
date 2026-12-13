@@ -9,6 +9,29 @@ import {
   savePodcastLocally,
 } from "./local_storage.js";
 
+function libraryHeader(active, actionHtml) {
+  return `
+    <div class="page-header">
+      <div>
+        <h1>Library</h1>
+        <p class="page-subtitle">Saved on this device, so episodes play even offline.</p>
+      </div>
+      ${actionHtml}
+    </div>
+    <div class="seg-tabs" role="tablist" aria-label="Library sections">
+      <button type="button" role="tab" class="seg-tab ${active === "my-podcasts" ? "active" : ""}" aria-selected="${active === "my-podcasts"}" data-lib-tab="my-podcasts">Podcasts</button>
+      <button type="button" role="tab" class="seg-tab ${active === "my-deep-dives" ? "active" : ""}" aria-selected="${active === "my-deep-dives"}" data-lib-tab="my-deep-dives">Deep Dives</button>
+    </div>`;
+}
+
+function bindLibraryTabs(container, navigate) {
+  container.querySelectorAll("[data-lib-tab]").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      if (!tab.classList.contains("active")) navigate(tab.dataset.libTab);
+    });
+  });
+}
+
 export async function renderMyPodcastsView(container, { navigate, playEpisode }) {
   const localEpisodes = await listLocalPodcasts();
   let serverEpisodes = [];
@@ -100,15 +123,10 @@ export async function renderMyPodcastsView(container, { navigate, playEpisode })
        </div>`;
 
   container.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>My Podcasts</h1>
-        <p class="page-subtitle">Local-first library stored in IndexedDB & OPFS. Saved episodes play offline without contacting AI servers.</p>
-      </div>
-      <button id="lib-new-podcast-btn" class="btn btn-primary btn-sm">✦ New Daily Briefing</button>
-    </div>
+    ${libraryHeader("my-podcasts", `<button id="lib-new-podcast-btn" class="btn btn-primary btn-sm">✦ New briefing</button>`)}
     <div class="grid-2">${cardsHtml}</div>
   `;
+  bindLibraryTabs(container, navigate);
 
   container.querySelector("#lib-new-podcast-btn")?.addEventListener("click", () => navigate("generate"));
   container.querySelector("#lib-gen-btn")?.addEventListener("click", () => navigate("generate"));
@@ -207,15 +225,10 @@ export async function renderMyDeepDivesView(container, { navigate }) {
        </div>`;
 
   container.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>My Deep Dives</h1>
-        <p class="page-subtitle">Saved research articles, source comparisons, linked deep-dive podcasts, and follow-up sessions.</p>
-      </div>
-      <button id="mdd-new-btn" class="btn btn-primary btn-sm">❖ New Deep Dive</button>
-    </div>
+    ${libraryHeader("my-deep-dives", `<button id="mdd-new-btn" class="btn btn-primary btn-sm">❖ New deep dive</button>`)}
     <div class="grid-2">${cardsHtml}</div>
   `;
+  bindLibraryTabs(container, navigate);
 
   container.querySelector("#mdd-new-btn")?.addEventListener("click", () => navigate("deep-dive", {}));
   container.querySelector("#mdd-create-btn")?.addEventListener("click", () => navigate("deep-dive", {}));

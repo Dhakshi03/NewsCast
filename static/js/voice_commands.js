@@ -1,4 +1,4 @@
-import { showToast } from "./api.js";
+import { apiRequest, showToast } from "./api.js";
 
 export function parsePlaybackCommandLocally(transcript) {
   const text = (transcript || "").trim().toLowerCase();
@@ -77,33 +77,275 @@ export function executePlaybackCommand(cmd, player) {
   }
 }
 
-export function startVoiceRecognition({ onResult, onStatus, onError }) {
-  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SpeechRec) {
-    onError?.("Browser speech recognition is unavailable here. Use the text prompt below.");
-    return null;
-  }
 
-  const recognition = new SpeechRec();
-  recognition.lang = "en-US";
-  recognition.interimResults = false;
-  recognition.maxAlternatives = 1;
+/* ==================== Robust voice capture ====================
+ * 1. Browser speech recognition (Chrome / Edge / Safari) with live interim text.
+ * 2. If it aborts before hearing anything, errors with "network" / "service-not-allowed",
+ *    or doesn't exist (Firefox, Brave, in-app browsers), fall back to recording the mic
+ *    with MediaRecorder and transcribing on the server (/api/assistant/transcribe).
+ * Only one capture runs at a time across the whole app.
+ */
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+const FALLBACK_ERRORS = new Set(["network", "service-not-allowed", "language-not-supported", "aborted"]);
+let preferRecorder = false;
+let activeCapture = null;
 
-  recognition.onstart = () => onStatus?.("listening");
-  recognition.onresult = (event) => {
-    const transcript = event.results?.[0]?.[0]?.transcript || "";
-    onResult?.(transcript);
-  };
-  recognition.onerror = (event) => {
-    const msg =
-      event.error === "not-allowed"
-        ? "Microphone permission was denied. Please allow mic access or type your question."
-        : `Voice input error: ${event.error}`;
-    onError?.(msg);
-  };
-  recognition.onend = () => onStatus?.("idle");
-
-  recognition.start();
-  return recognition;
+export function isVoiceInputSupported() {
+  return Boolean(SpeechRec) || canRecordAudio();
 }
 
+function canRecordAudio() {
+  return Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+}
+
+export function stopActiveVoiceCapture() {
+  activeCapture?.cancel();
+  activeCapture = null;
+}
+
+function micErrorMessage(code) {
+  switch (code) {
+    case "not-allowed":
+    case "NotAllowedError":
+    case "SecurityError":
+      return window.isSecureContext
+        ? "Microphone access is blocked. Allow the mic for this site (lock icon in the address bar) and try again."
+        : "Voice input needs a secure page (https or localhost). Open the app over https to use the mic.";
+    case "audio-capture":
+    case "NotFoundError":
+      return "No microphone found. Plug one in or type your request.";
+    case "NotReadableError":
+      return "Your microphone is busy in another app. Close it there and try again.";
+    case "no-speech":
+      return "I didn't catch anything. Tap the mic and speak a little closer.";
+    default:
+      return `Voice input failed (${code}). Try again or type your request.`;
+  }
+}
+
+/**
+ * Start listening. Returns a controller { stop(), cancel() } or null.
+ * stop()   - finish now and use what was heard
+ * cancel() - throw it away, no callbacks
+ */
+export function startVoiceRecognition({ onResult, onStatus, onError, onInterim } = {}) {
+  stopActiveVoiceCapture();
+
+  const callbacks = {
+    result: (t) => onResult?.(t),
+    status: (s) => onStatus?.(s),
+    error: (m) => onError?.(m),
+    interim: (t) => onInterim?.(t),
+  };
+
+  if (SpeechRec && !preferRecorder) {
+    activeCapture = startWebSpeech(callbacks, 0);
+  } else if (canRecordAudio()) {
+    activeCapture = startRecorder(callbacks);
+  } else {
+    callbacks.error("Voice input isn't available in this browser. Type your request instead.");
+    return null;
+  }
+  return activeCapture;
+}
+
+function startWebSpeech(cb, attempt) {
+  const recognition = new SpeechRec();
+  recognition.lang = navigator.language?.startsWith("en") ? navigator.language : "en-US";
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+
+  let cancelled = false;
+  let finished = false;
+  let heardAudio = false;
+  let finalText = "";
+  let interimText = "";
+  let handoff = null; // a replacement capture (retry or recorder fallback)
+  const startedAt = Date.now();
+
+  const controller = {
+    kind: "speech",
+    stop() {
+      if (handoff) return handoff.stop();
+      try { recognition.stop(); } catch (_) {}
+    },
+    cancel() {
+      if (handoff) return handoff.cancel();
+      cancelled = true;
+      try { recognition.abort(); } catch (_) {}
+    },
+  };
+
+  const hand = (next) => {
+    handoff = next;
+    if (activeCapture === controller) activeCapture = next;
+  };
+
+  recognition.onstart = () => cb.status("listening");
+  recognition.onaudiostart = () => { heardAudio = true; };
+  recognition.onresult = (event) => {
+    interimText = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const r = event.results[i];
+      if (r.isFinal) finalText += r[0].transcript;
+      else interimText += r[0].transcript;
+    }
+    cb.interim((finalText + " " + interimText).trim());
+  };
+  recognition.onerror = (event) => {
+    if (cancelled) return;
+    const code = event.error;
+    const quickFail = !heardAudio || Date.now() - startedAt < 1200;
+
+    if (code === "aborted" && quickFail && attempt === 0) {
+      // Chrome sometimes aborts a fresh session while the previous one is still tearing down.
+      finished = true;
+      setTimeout(() => !cancelled && hand(startWebSpeech(cb, 1)), 300);
+      return;
+    }
+    if (FALLBACK_ERRORS.has(code) && canRecordAudio() && (code !== "aborted" || quickFail)) {
+      // Browser speech service unavailable here: record + transcribe on the server instead.
+      finished = true;
+      preferRecorder = true;
+      hand(startRecorder(cb));
+      return;
+    }
+    if (code === "aborted" && (finalText || interimText)) return; // onend will deliver it
+    finished = true;
+    cb.status("idle");
+    cb.error(micErrorMessage(code));
+  };
+  recognition.onend = () => {
+    if (cancelled || finished) return;
+    finished = true;
+    if (activeCapture === controller) activeCapture = null;
+    cb.status("idle");
+    const text = (finalText || interimText).trim();
+    if (text) cb.result(text);
+    else cb.error(micErrorMessage("no-speech"));
+  };
+
+  try {
+    recognition.start();
+  } catch (err) {
+    if (canRecordAudio()) {
+      preferRecorder = true;
+      return startRecorder(cb);
+    }
+    cb.error("Couldn't start the microphone. Try again or type your request.");
+    return null;
+  }
+  return controller;
+}
+
+function startRecorder(cb) {
+  let cancelled = false;
+  let stopRequested = false;
+  let stream = null;
+  let recorder = null;
+  let audioCtx = null;
+  let rafId = null;
+  let hardTimer = null;
+  const chunks = [];
+
+  const cleanup = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    clearTimeout(hardTimer);
+    stream?.getTracks().forEach((t) => t.stop());
+    audioCtx?.close().catch(() => {});
+  };
+
+  const controller = {
+    kind: "recorder",
+    stop() {
+      stopRequested = true;
+      if (recorder?.state === "recording") recorder.stop();
+    },
+    cancel() {
+      cancelled = true;
+      if (recorder?.state === "recording") recorder.stop();
+      cleanup();
+    },
+  };
+
+  (async () => {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (err) {
+      cb.status("idle");
+      cb.error(micErrorMessage(err?.name || "not-allowed"));
+      if (activeCapture === controller) activeCapture = null;
+      return;
+    }
+    if (cancelled || stopRequested) {
+      cleanup();
+      cb.status("idle");
+      return;
+    }
+
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find(
+      (m) => window.MediaRecorder.isTypeSupported?.(m)
+    );
+    recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    recorder.ondataavailable = (e) => e.data?.size && chunks.push(e.data);
+    recorder.onstop = async () => {
+      cleanup();
+      if (activeCapture === controller) activeCapture = null;
+      if (cancelled) return;
+      const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      if (blob.size < 1200) {
+        cb.status("idle");
+        cb.error(micErrorMessage("no-speech"));
+        return;
+      }
+      cb.status("transcribing");
+      try {
+        const form = new FormData();
+        form.append("audio", blob, "speech.webm");
+        const res = await apiRequest("/api/assistant/transcribe", { method: "POST", body: form });
+        cb.status("idle");
+        const text = (res.transcript || "").trim();
+        if (text) cb.result(text);
+        else cb.error(micErrorMessage("no-speech"));
+      } catch (err) {
+        cb.status("idle");
+        cb.error(err.message || "Couldn't transcribe that. Try typing instead.");
+      }
+    };
+    recorder.start(250);
+    cb.status("listening");
+
+    // Auto-stop: after ~1.3s of silence once speech started, 6s if nothing said, 15s max.
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      audioCtx.createMediaStreamSource(stream).connect(analyser);
+      const buf = new Uint8Array(analyser.fftSize);
+      const t0 = performance.now();
+      let spoke = false;
+      let lastLoud = t0;
+      const tick = () => {
+        if (recorder.state !== "recording") return;
+        analyser.getByteTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
+        const now = performance.now();
+        if (peak > 14) {
+          spoke = true;
+          lastLoud = now;
+        }
+        if ((spoke && now - lastLoud > 1300) || (!spoke && now - t0 > 6000)) {
+          controller.stop();
+          return;
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+    } catch (_) {}
+    hardTimer = setTimeout(() => controller.stop(), 15000);
+  })();
+
+  return controller;
+}

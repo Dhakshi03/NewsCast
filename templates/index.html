@@ -15,73 +15,57 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <div id="mobile-backdrop" class="mobile-backdrop hidden"></div>
-
-    <!-- Sidebar Navigation (drawer on mobile) -->
-    <aside id="app-sidebar" class="sidebar hidden">
-      <div class="brand" data-nav="dashboard">
+    <!-- Sidebar Navigation (desktop / tablet) -->
+    <aside id="app-sidebar" class="sidebar hidden" aria-label="Main navigation">
+      <div class="brand" data-nav="dashboard" role="button" tabindex="0">
         <div class="brand-mark">N</div>
         <div>
           <div class="brand-title">Newscast</div>
-          <div class="brand-sub">AI News Audio</div>
+          <div class="brand-sub">Your news, as a podcast</div>
         </div>
       </div>
 
       <nav class="nav-list">
-        <button class="nav-item" data-nav="dashboard">
-          <span class="nav-icon">◉</span><span>Dashboard</span>
-        </button>
-        <button class="nav-item" data-nav="generate">
-          <span class="nav-icon">✦</span><span>Generate Briefing</span>
-        </button>
-        <button class="nav-item" data-nav="player">
-          <span class="nav-icon">▶</span><span>Now Playing</span>
-        </button>
-        <button class="nav-item" data-nav="discover">
-          <span class="nav-icon">◈</span><span>Discover News</span>
-        </button>
-        <button class="nav-item" data-nav="deep-dive">
-          <span class="nav-icon">❖</span><span>Deep Dive Studio</span>
-        </button>
-        <button class="nav-item" data-nav="my-podcasts">
-          <span class="nav-icon">♫</span><span>My Podcasts</span>
-        </button>
-        <button class="nav-item" data-nav="my-deep-dives">
-          <span class="nav-icon">▤</span><span>My Deep Dives</span>
-        </button>
-        <button class="nav-item" data-nav="settings">
-          <span class="nav-icon">⚙</span><span>Settings & Storage</span>
-        </button>
+        <button class="nav-item" data-nav="dashboard"><span class="nav-icon" data-icon="today"></span><span>Today's Briefing</span></button>
+        <button class="nav-item" data-nav="discover"><span class="nav-icon" data-icon="news"></span><span>News</span></button>
+        <button class="nav-item" data-nav="my-podcasts"><span class="nav-icon" data-icon="library"></span><span>Library</span></button>
       </nav>
 
+      <div class="sidebar-cue-hint">
+        <div class="sidebar-cue-dot"></div>
+        <div>Say <strong>“Hey Cue”</strong> or tap the orb to ask for anything.</div>
+      </div>
+
       <div class="sidebar-footer">
-        <div id="offline-indicator" class="status-pill online">
-          <span class="dot"></span>
-          <span id="offline-indicator-text">Online</span>
-        </div>
+        <button class="nav-item" data-nav="settings"><span class="nav-icon" data-icon="settings"></span><span>Settings</span></button>
         <div class="user-badge">
           <button class="user-profile-button" type="button" data-nav="settings" aria-label="Open profile and settings">
             <div class="user-avatar" id="sidebar-user-avatar">U</div>
             <div class="user-meta">
               <div id="sidebar-user-name" class="user-name">Listener</div>
-              <span class="profile-action-label">Profile & Settings</span>
+              <div id="offline-indicator" class="status-pill online"><span class="dot"></span><span id="offline-indicator-text">Online</span></div>
             </div>
           </button>
-          <button id="btn-logout" class="link-btn">Sign out</button>
+          <button id="btn-logout" class="icon-only-btn" title="Sign out" aria-label="Sign out"><span data-icon="logout"></span></button>
         </div>
       </div>
     </aside>
 
     <!-- Mobile Header -->
     <header id="mobile-header" class="mobile-header hidden">
-      <button id="btn-mobile-menu" class="icon-btn" aria-label="Toggle Menu">☰</button>
-      <div class="brand-title" style="cursor:pointer;" data-nav="dashboard">Newscast</div>
-      <div id="mobile-net-badge" class="badge badge-teal">Online</div>
+      <div class="mobile-brand" data-nav="dashboard" role="button" tabindex="0">
+        <div class="brand-mark sm">N</div>
+        <div class="brand-title">Newscast</div>
+      </div>
+      <div class="mobile-header-right">
+        <div id="mobile-net-badge" class="badge badge-warn hidden">Offline</div>
+        <button class="user-avatar avatar-btn" id="mobile-user-avatar" data-nav="settings" aria-label="Profile and settings">U</button>
+      </div>
     </header>
 
     <!-- Main View Container -->
     <main id="main-content" class="main-content">
-      <section id="view-container" class="view-container"></section>
+      <section id="view-container" class="view-container"><div class="view-loading" role="status" aria-label="Loading"><span></span><span></span><span></span></div></section>
     </main>
 
     <!-- Persistent Background Generation Bar (visible across all pages) -->
@@ -99,8 +83,8 @@
         </div>
         <div class="mini-controls">
           <span id="gen-banner-pct" class="badge badge-accent">0%</span>
-          <button id="gen-banner-listen-btn" class="btn btn-teal btn-sm hidden">▶ Listen Now</button>
-          <button id="gen-banner-open-btn" class="btn btn-ghost btn-sm">Details</button>
+          <button id="gen-banner-listen-btn" class="btn btn-teal btn-sm hidden">▶ Listen</button>
+          <button id="gen-banner-open-btn" class="btn btn-ghost btn-sm">View</button>
           <button id="gen-banner-dismiss-btn" class="icon-btn hidden" title="Dismiss">✕</button>
         </div>
       </div>
@@ -113,7 +97,7 @@
       </div>
       <div class="mini-player-inner">
         <div class="mini-info" id="mini-expand-trigger">
-          <div class="mini-ep-badge">LIVE AUDIO</div>
+          <div class="mini-ep-badge">NOW PLAYING</div>
           <div class="mini-titles">
             <div id="mini-episode-title" class="mini-episode-title">Episode Title</div>
             <div id="mini-story-title" class="mini-story-title">Current Story</div>
@@ -124,19 +108,17 @@
           <button id="mini-rewind-btn" class="icon-btn" title="Rewind 15s">-15s</button>
           <button id="mini-play-btn" class="btn-circle-primary" title="Play / Pause">▶</button>
           <button id="mini-forward-btn" class="icon-btn" title="Forward 15s">+15s</button>
-          <button id="mini-expand-btn" class="btn btn-ghost btn-sm">Expand</button>
+          <button id="mini-expand-btn" class="btn btn-ghost btn-sm mini-expand">Open</button>
         </div>
       </div>
     </div>
 
-    <!-- Mobile Bottom Thumb Navigation -->
-    <nav id="mobile-bottom-nav" class="mobile-bottom-nav hidden" aria-label="Mobile Navigation">
-      <button class="mob-nav-btn" data-nav="dashboard"><span>◉</span><small>Home</small></button>
-      <button class="mob-nav-btn" data-nav="generate"><span>✦</span><small>Briefing</small></button>
-      <button class="mob-nav-btn" data-nav="player"><span>▶</span><small>Listen</small></button>
-      <button class="mob-nav-btn" data-nav="deep-dive"><span>❖</span><small>Deep Dive</small></button>
-      <button class="mob-nav-btn" data-nav="my-podcasts"><span>♫</span><small>Library</small></button>
-      <button class="mob-nav-btn" data-nav="settings"><span>👤</span><small>Profile</small></button>
+    <!-- Mobile Bottom Navigation -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav hidden" aria-label="Mobile navigation">
+      <button class="mob-nav-btn" data-nav="dashboard"><span data-icon="today"></span><small>Today</small></button>
+      <button class="mob-nav-btn" data-nav="discover"><span data-icon="news"></span><small>News</small></button>
+      <button class="mob-nav-btn" data-nav="my-podcasts"><span data-icon="library"></span><small>Library</small></button>
+      <button class="mob-nav-btn" data-nav="settings"><span data-icon="user"></span><small>Profile</small></button>
     </nav>
   </div>
 

@@ -40,7 +40,7 @@ class Config:
     # LLM configuration (never exposed to frontend)
     LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
     LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
-    LLM_MODEL = os.getenv("LLM_MODEL", "gemini-2.5-flash").strip()
+    LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite").strip()
     LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip()
 
     # Optional external News APIs (supplement built-in RSS feeds)

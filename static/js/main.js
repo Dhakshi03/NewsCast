@@ -7,6 +7,8 @@ import { listLocalDeepDives, listLocalPodcasts, savePodcastLocally } from "./loc
 import { renderMyDeepDivesView, renderMyPodcastsView } from "./podcast_library.js";
 import { renderStorageManagementSection } from "./storage_manager.js";
 import { TranscriptController } from "./transcript.js";
+import { cue } from "./cue.js";
+import { icons } from "./icons.js";
 
 const appState = {
   user: null,
@@ -44,9 +46,11 @@ const generationManager = {
     if (!banner) return;
     if (!this.job || !appState.user) {
       banner.classList.add("hidden");
+      document.body.classList.remove("has-gen-banner");
       return;
     }
     banner.classList.remove("hidden");
+    document.body.classList.add("has-gen-banner");
     const j = this.job;
     const isWorking = j.status === "pending" || j.status === "processing" || j.savingLocal;
     const isDone = j.status === "completed" && !j.savingLocal;
@@ -100,10 +104,35 @@ const generationManager = {
       clearTimeout(this.pollTimer);
       this.pollTimer = null;
     }
-    const startRes = await apiRequest("/api/podcasts/generate", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
+    this.job = {
+      id: null,
+      title: "Personalised Briefing",
+      status: "processing",
+      progress_stage: "Collecting news, writing script & synthesizing audio...",
+      progress_percent: 25,
+      savingLocal: false,
+    };
+    this._notify();
+
+    let startRes;
+    try {
+      startRes = await apiRequest("/api/podcasts/generate", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      this.job = {
+        id: null,
+        title: "Personalised Briefing",
+        status: "failed",
+        progress_stage: "Failed",
+        progress_percent: 0,
+        error_message: err.message || "Generation failed",
+        savingLocal: false,
+      };
+      this._notify();
+      throw err;
+    }
     const pod = startRes.podcast;
     this.job = { ...pod, savingLocal: false };
     if (startRes.reused && pod.status === "completed") {
@@ -197,10 +226,7 @@ function updateOnlineBadges() {
     pill.className = `status-pill ${online ? "online" : "offline"}`;
     txt.textContent = online ? "Online" : "Offline Mode";
   }
-  if (mob) {
-    mob.className = `badge ${online ? "badge-teal" : "badge-warn"}`;
-    mob.textContent = online ? "Online" : "Offline";
-  }
+  if (mob) mob.classList.toggle("hidden", online);
 }
 
 window.addEventListener("online", updateOnlineBadges);
@@ -215,14 +241,36 @@ function setShellVisibility(authenticated) {
     document.getElementById("app-sidebar")?.classList.remove("open");
   }
   if (authenticated && appState.user) {
+    const initial = (appState.user.name || "U")[0].toUpperCase();
     document.getElementById("sidebar-user-name").textContent = appState.user.name;
-    document.getElementById("sidebar-user-avatar").textContent = (appState.user.name || "U")[0].toUpperCase();
+    document.getElementById("sidebar-user-avatar").textContent = initial;
+    const mobAvatar = document.getElementById("mobile-user-avatar");
+    if (mobAvatar) mobAvatar.textContent = initial;
   }
+  document.body.classList.toggle("is-authed", authenticated);
+  cue.setVisible(authenticated);
 }
 
+const NAV_GROUP = {
+  dashboard: "dashboard",
+  generate: "dashboard",
+  player: "dashboard",
+  discover: "discover",
+  story: "discover",
+  "my-podcasts": "my-podcasts",
+  "my-deep-dives": "my-podcasts",
+  "deep-dive": "my-podcasts",
+  settings: "settings",
+  onboarding: "settings",
+};
+
 function updateActiveNav(route) {
+  const group = NAV_GROUP[route] || route;
   document.querySelectorAll(".nav-item, .mob-nav-btn").forEach((el) => {
-    el.classList.toggle("active", el.dataset.nav === route);
+    const on = el.dataset.nav === group;
+    el.classList.toggle("active", on);
+    if (on) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
   });
   document.getElementById("app-sidebar")?.classList.remove("open");
   document.getElementById("mobile-backdrop")?.classList.add("hidden");
@@ -246,9 +294,11 @@ export async function navigate(route, ctx = {}) {
   updateActiveNav(route);
 
   const container = document.getElementById("view-container");
+  window.scrollTo({ top: 0 });
   if (!authenticated && route !== "landing") {
     route = "landing";
   }
+  container.innerHTML = `<div class="view-loading" role="status" aria-label="Loading"><span></span><span></span><span></span></div>`;
 
   switch (route) {
     case "landing":
@@ -529,11 +579,15 @@ function renderPreferencesFormView(container, { isOnboarding = false } = {}) {
       <h3>1. Default Topics of Interest</h3>
       <p style="color:var(--text-secondary); font-size:0.86rem; margin-top:0;">Set your default topics for daily briefings (you can still choose different topics before generating any episode).</p>
       <div class="chip-grid" id="pref-topics-grid">
-        ${opts.topics
+        ${Array.from(new Set([...opts.topics, ...(prefs.topics || [])]))
           .map(
             (t) => `<button type="button" class="chip pref-topic-chip ${selectedTopics.has(t) ? "selected" : ""}" data-topic="${escapeHtml(t)}">${escapeHtml(t)}</button>`
           )
           .join("")}
+      </div>
+      <div style="display:flex; gap:0.5rem; margin-top:0.85rem; max-width:440px;">
+        <input id="pref-custom-topic-input" class="input" type="text" placeholder="Add custom topic (e.g., Quantum Computing, F1)..." />
+        <button type="button" id="pref-add-topic-btn" class="btn btn-secondary btn-sm">+ Add</button>
       </div>
     </div>
 
@@ -645,6 +699,36 @@ function renderPreferencesFormView(container, { isOnboarding = false } = {}) {
     chip.addEventListener("click", () => chip.classList.toggle("selected"));
   });
 
+  const addPrefCustomTopic = () => {
+    const input = container.querySelector("#pref-custom-topic-input");
+    const val = (input?.value || "").trim();
+    if (!val) return;
+    const grid = container.querySelector("#pref-topics-grid");
+    const existing = Array.from(grid.querySelectorAll(".pref-topic-chip")).find(
+      (c) => c.dataset.topic.toLowerCase() === val.toLowerCase()
+    );
+    if (existing) {
+      existing.classList.add("selected");
+    } else {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip pref-topic-chip selected";
+      btn.dataset.topic = val;
+      btn.textContent = val;
+      btn.addEventListener("click", () => btn.classList.toggle("selected"));
+      grid.appendChild(btn);
+    }
+    input.value = "";
+  };
+
+  container.querySelector("#pref-add-topic-btn")?.addEventListener("click", addPrefCustomTopic);
+  container.querySelector("#pref-custom-topic-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addPrefCustomTopic();
+    }
+  });
+
   container.querySelectorAll(".pref-dur-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       container.querySelectorAll(".pref-dur-chip").forEach((c) => c.classList.remove("selected"));
@@ -730,7 +814,9 @@ function renderPreferencesFormView(container, { isOnboarding = false } = {}) {
 /* ==================== 3. DASHBOARD ==================== */
 async function renderDashboard(container) {
   const hour = new Date().getHours();
-  const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const greeting = hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const firstName = (appState.user?.name || "Listener").split(" ")[0];
+  const dateLabel = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   const localPods = await listLocalPodcasts();
   const localDDs = await listLocalDeepDives();
 
@@ -753,151 +839,176 @@ async function renderDashboard(container) {
       stories = (newsRes.stories || []).slice(0, 6);
     } catch (_) {}
   }
+  if (appState.route !== "dashboard") return;
 
-  const latestPodcast = podcasts.find((p) => p.status === "completed" || p.offline_available) || podcasts[0] || null;
-  const topics = appState.preferences?.topics || ["Technology", "Artificial Intelligence", "World Affairs"];
+  const prefs = appState.preferences || {};
+  const topics = prefs.topics?.length ? prefs.topics : ["Technology", "Artificial Intelligence", "World Affairs"];
+  const durMin = prefs.podcast_duration_minutes || 5;
+  const voiceName = (appState.options?.voices || []).find((v) => v.id === prefs.preferred_voice)?.name || "Andrew";
+  const playable = podcasts.filter((p) => p.status === "completed" || p.offline_available);
+  const isToday = (p) => p?.created_at && new Date(p.created_at).toDateString() === new Date().toDateString();
+  const todays = playable.find(isToday) || null;
+  const recent = playable.filter((p) => p !== todays).slice(0, 4);
+  const epLength = (p) => formatTime(p.actual_duration_seconds || (p.requested_duration_minutes || 5) * 60);
 
   container.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>${greeting}, ${escapeHtml(appState.user?.name || "Listener")}</h1>
-        <p class="page-subtitle">Your personalised daily news briefing and deep-dive command centre.</p>
-      </div>
-      <div style="display:flex; gap:0.6rem;">
-        <button id="dash-discover-btn" class="btn btn-secondary btn-sm">◈ Discover News</button>
-        <button id="dash-generate-btn" class="btn btn-primary">✦ Generate Today's Podcast</button>
-      </div>
-    </div>
+    <section class="today-head">
+      <div class="today-eyebrow">${escapeHtml(dateLabel)}</div>
+      <h1>${greeting}, ${escapeHtml(firstName)}</h1>
+    </section>
 
-    <div class="hero-card" style="margin-bottom:1.5rem;">
-      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:1.25rem;">
-        <div style="max-width:650px;">
-          <span class="badge badge-teal">${latestPodcast ? "TODAY'S BRIEFING READY" : "READY TO GENERATE"}</span>
-          <h2 style="font-size:1.55rem; margin-top:0.5rem;">
-            ${escapeHtml(latestPodcast ? latestPodcast.title : `Generate your ${appState.preferences?.podcast_duration_minutes || 5}-minute news briefing`)}
-          </h2>
-          <p style="color:var(--text-secondary); margin:0 0 1rem;">
-            ${escapeHtml(
-              latestPodcast
-                ? latestPodcast.description || "Listen with synchronised story cards, live transcript, and voice Q&A."
-                : "Newscast collects today's top multi-source reporting, eliminates duplicates, and narrates it in your chosen voice."
-            )}
-          </p>
-          <div style="display:flex; gap:0.65rem; flex-wrap:wrap;">
-            ${
-              latestPodcast
-                ? `<button id="dash-play-latest" class="btn btn-primary">▶ Listen Now (${formatTime(latestPodcast.actual_duration_seconds || (latestPodcast.requested_duration_minutes || 5) * 60)})</button>`
-                : ""
-            }
-            <button id="dash-custom-gen" class="btn btn-secondary">✦ Customise & Generate New</button>
-          </div>
-        </div>
-        <div style="display:flex; flex-direction:column; gap:0.5rem; align-items:flex-end;">
-          <div style="font-size:0.8rem; color:var(--text-secondary);">Selected Interests</div>
-          <div class="chip-grid" style="justify-content:flex-end; max-width:340px;">
-            ${topics.slice(0, 6).map((t) => `<span class="badge badge-accent">${escapeHtml(t)}</span>`).join("")}
-          </div>
-        </div>
-      </div>
-    </div>
+    <section id="today-card" class="today-card" aria-live="polite"></section>
 
-    <div class="grid-2" style="margin-bottom:1.5rem;">
-      <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
-          <h3 style="margin:0;">Recently Played & Saved Podcasts</h3>
-          <button id="dash-all-pods" class="link-btn">View all →</button>
-        </div>
-        ${
-          podcasts.length
-            ? podcasts
-                .slice(0, 3)
+    <button id="dash-cue-hint" class="cue-hint-card" type="button">
+      <span class="cue-hint-orb" aria-hidden="true"></span>
+      <span class="cue-hint-text">
+        <strong>Try “Hey Cue, make a 10-minute podcast on AI and sports”</strong>
+        <small>Cue can generate episodes, switch topics, control playback and answer news questions.</small>
+      </span>
+      <span class="cue-hint-go">${icons.chevron(18)}</span>
+    </button>
+
+    ${
+      recent.length
+        ? `<section class="dash-section">
+            <div class="section-head"><h2>Recent episodes</h2><button id="dash-all-pods" class="link-btn">Library ${icons.chevron(14)}</button></div>
+            <div class="episode-list">
+              ${recent
                 .map(
                   (p) => `
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; padding:0.65rem 0; border-bottom:1px solid var(--border);">
-                    <div style="min-width:0;">
-                      <div style="font-weight:600; font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(p.title)}</div>
-                      <div style="font-size:0.78rem; color:var(--text-secondary);">
-                        ${p.offline_available ? "Offline Ready · " : ""}${formatTime(p.actual_duration_seconds || (p.requested_duration_minutes || 5) * 60)}
-                      </div>
-                    </div>
-                    <button class="btn btn-secondary btn-sm dash-play-pod" data-id="${p.id}">▶</button>
-                  </div>`
+                <button class="episode-row dash-play-pod" data-id="${p.id}">
+                  <span class="episode-play">${icons.play(14)}</span>
+                  <span class="episode-text">
+                    <span class="episode-title">${escapeHtml(p.title)}</span>
+                    <span class="episode-meta">${new Date(p.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })} · ${epLength(p)}${p.offline_available ? " · Offline" : ""}</span>
+                  </span>
+                </button>`
                 )
-                .join("")
-            : `<p style="color:var(--text-secondary); font-size:0.88rem;">No episodes generated yet.</p>`
-        }
-      </div>
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
 
-      <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.75rem;">
-          <h3 style="margin:0;">Recent Deep Dives</h3>
-          <button id="dash-all-dds" class="link-btn">View all →</button>
-        </div>
-        ${
-          deepDives.length
-            ? deepDives
+    <section class="dash-section">
+      <div class="section-head"><h2>Top stories</h2><button id="dash-more-news" class="link-btn">All news ${icons.chevron(14)}</button></div>
+      ${
+        stories.length
+          ? `<div class="story-rail">
+              ${stories
+                .map(
+                  (s) => `
+                <article class="story-card dash-story-card" data-id="${s.id}" tabindex="0">
+                  ${s.image_url ? `<img class="story-img" src="${escapeHtml(s.image_url)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+                  <div class="story-body">
+                    <div class="story-meta"><span class="badge badge-accent">${escapeHtml(s.category)}</span><span>${s.source_count} source${s.source_count === 1 ? "" : "s"}</span></div>
+                    <h3>${escapeHtml(s.title)}</h3>
+                    <p>${escapeHtml((s.summary || "").slice(0, 120))}${(s.summary || "").length > 120 ? "…" : ""}</p>
+                    <button class="btn btn-ghost btn-sm dash-dd-story" data-id="${s.id}" data-title="${escapeHtml(s.title)}">❖ Deep dive</button>
+                  </div>
+                </article>`
+                )
+                .join("")}
+            </div>`
+          : `<div class="card empty-card"><p>${navigator.onLine ? "No stories yet." : "You're offline."} Open News to fetch the latest reporting.</p></div>`
+      }
+    </section>
+
+    ${
+      deepDives.length
+        ? `<section class="dash-section">
+            <div class="section-head"><h2>Your deep dives</h2><button id="dash-all-dds" class="link-btn">See all ${icons.chevron(14)}</button></div>
+            <div class="episode-list">
+              ${deepDives
                 .slice(0, 3)
                 .map(
                   (d) => `
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; padding:0.65rem 0; border-bottom:1px solid var(--border);">
-                    <div style="min-width:0;">
-                      <div style="font-weight:600; font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(d.title)}</div>
-                      <div style="font-size:0.78rem; color:var(--text-secondary);">Depth: ${escapeHtml(d.depth_level)} · ${d.source_count || 0} sources</div>
-                    </div>
-                    <button class="btn btn-secondary btn-sm dash-open-dd" data-id="${d.id}">Open</button>
-                  </div>`
+                <button class="episode-row dash-open-dd" data-id="${d.id}">
+                  <span class="episode-play alt">❖</span>
+                  <span class="episode-text">
+                    <span class="episode-title">${escapeHtml(d.title)}</span>
+                    <span class="episode-meta">${escapeHtml(d.depth_level || "")} · ${d.source_count || 0} sources</span>
+                  </span>
+                </button>`
                 )
-                .join("")
-            : `<p style="color:var(--text-secondary); font-size:0.88rem;">No deep dives yet. Explore any news story to start.</p>`
-        }
-      </div>
-    </div>
-
-    <div>
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.9rem;">
-        <h3 style="margin:0;">Latest Clustered Stories</h3>
-        <button id="dash-more-news" class="link-btn">Explore all news →</button>
-      </div>
-      <div class="grid-3">
-        ${
-          stories.length
-            ? stories
-                .map(
-                  (s) => `
-                  <div class="card card-interactive dash-story-card" data-id="${s.id}">
-                    <div style="display:flex; justify-content:space-between; margin-bottom:0.45rem;">
-                      <span class="badge badge-accent">${escapeHtml(s.category)}</span>
-                      <span style="font-size:0.75rem; color:var(--text-secondary);">${s.source_count} source(s)</span>
-                    </div>
-                    <h4 style="font-size:0.98rem;">${escapeHtml(s.title)}</h4>
-                    <p style="font-size:0.84rem; color:var(--text-secondary); margin:0 0 0.85rem;">${escapeHtml((s.summary || "").slice(0, 140))}...</p>
-                    <div style="display:flex; gap:0.45rem;">
-                      <button class="btn btn-teal btn-sm dash-dd-story" data-id="${s.id}" data-title="${escapeHtml(s.title)}">❖ Deep Dive</button>
-                    </div>
-                  </div>`
-                )
-                .join("")
-            : `<div class="card"><p style="color:var(--text-secondary);">Connect online or click Discover News to fetch live reporting.</p></div>`
-        }
-      </div>
-    </div>
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
   `;
 
-  container.querySelector("#dash-generate-btn")?.addEventListener("click", () => navigate("generate"));
-  container.querySelector("#dash-custom-gen")?.addEventListener("click", () => navigate("generate"));
-  container.querySelector("#dash-discover-btn")?.addEventListener("click", () => navigate("discover"));
+  const card = container.querySelector("#today-card");
+  const renderTodayCard = (job) => {
+    if (!card.isConnected) return;
+    const working = job && (job.status === "pending" || job.status === "processing" || job.savingLocal);
+    if (working) {
+      const pct = job.savingLocal ? 96 : job.progress_percent || 8;
+      card.innerHTML = `
+        <div class="today-badge working">Making your briefing</div>
+        <h2>${escapeHtml(job.title || "Today's briefing")}</h2>
+        <p class="today-meta">${escapeHtml(job.savingLocal ? "Saving to your device…" : job.progress_stage || "Collecting the news…")}</p>
+        <div class="progress-bar"><div class="progress-bar-fill" style="width:${pct}%"></div></div>
+        <p class="today-foot">You can keep browsing. I'll let you know when it's ready.</p>`;
+      return;
+    }
+    if (job && job.status === "completed" && !job.savingLocal && isToday(job) && (!todays || Number(todays.id) !== Number(job.id))) {
+      navigate("dashboard");
+      return;
+    }
+    if (todays) {
+      card.innerHTML = `
+        <div class="today-badge ready">Today's briefing is ready</div>
+        <h2>${escapeHtml(todays.title)}</h2>
+        <p class="today-meta">${epLength(todays)} · ${escapeHtml(todays.description || "Story cards, live transcript and voice Q&A")}</p>
+        <div class="today-actions">
+          <button id="dash-play-today" class="btn btn-primary btn-lg">${icons.play(16)} Play briefing</button>
+          <button id="dash-custom-gen" class="btn btn-secondary btn-lg">Make another</button>
+        </div>`;
+    } else {
+      card.innerHTML = `
+        <div class="today-badge">Today's briefing</div>
+        <h2>Your ${durMin}-minute news briefing</h2>
+        <div class="today-topics">${topics.slice(0, 5).map((t) => `<span class="badge badge-accent">${escapeHtml(t)}</span>`).join("")}${topics.length > 5 ? `<span class="badge badge-muted">+${topics.length - 5}</span>` : ""}</div>
+        <p class="today-meta">Read by ${escapeHtml(voiceName)} · from your saved settings</p>
+        ${job && job.status === "failed" ? `<p class="today-error">Last attempt failed: ${escapeHtml(job.error_message || "unknown error")}</p>` : ""}
+        <div class="today-actions">
+          <button id="dash-generate-now" class="btn btn-primary btn-lg">${icons.sparkle(16)} Generate now</button>
+          <button id="dash-custom-gen" class="btn btn-secondary btn-lg">Customise</button>
+        </div>`;
+    }
+    card.querySelector("#dash-play-today")?.addEventListener("click", () => playEpisode(todays.id));
+    card.querySelector("#dash-custom-gen")?.addEventListener("click", () => navigate("generate"));
+    card.querySelector("#dash-generate-now")?.addEventListener("click", async (e) => {
+      e.currentTarget.disabled = true;
+      try {
+        await startBriefing({});
+      } catch (err) {
+        showToast(err.message, 5000);
+      }
+    });
+  };
+  renderTodayCard(generationManager.job);
+  appState.genUnsub = generationManager.subscribe(renderTodayCard);
+
+  container.querySelector("#dash-cue-hint")?.addEventListener("click", () => {
+    cue.show();
+    cue.listen();
+  });
   container.querySelector("#dash-more-news")?.addEventListener("click", () => navigate("discover"));
   container.querySelector("#dash-all-pods")?.addEventListener("click", () => navigate("my-podcasts"));
   container.querySelector("#dash-all-dds")?.addEventListener("click", () => navigate("my-deep-dives"));
-
-  container.querySelector("#dash-play-latest")?.addEventListener("click", () => playEpisode(latestPodcast.id));
   container.querySelectorAll(".dash-play-pod").forEach((b) => (b.onclick = () => playEpisode(Number(b.dataset.id))));
   container.querySelectorAll(".dash-open-dd").forEach((b) => (b.onclick = () => navigate("deep-dive", { sessionId: Number(b.dataset.id) })));
 
-  container.querySelectorAll(".dash-story-card").forEach((card) => {
-    card.addEventListener("click", (e) => {
+  container.querySelectorAll(".dash-story-card").forEach((el) => {
+    const open = () => navigate("story", { clusterId: Number(el.dataset.id) });
+    el.addEventListener("click", (e) => {
       if (e.target.closest(".dash-dd-story")) return;
-      navigate("story", { clusterId: Number(card.dataset.id) });
+      open();
+    });
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target === el) open();
     });
   });
 
@@ -907,6 +1018,36 @@ async function renderDashboard(container) {
       navigate("deep-dive", { clusterId: Number(btn.dataset.id), title: btn.dataset.title });
     });
   });
+}
+
+/* Start a briefing from anywhere (dashboard one-tap, Cue). Unset fields use saved defaults on the server. */
+async function startBriefing({ topics, duration_minutes, voice, force } = {}) {
+  const payload = {};
+  if (Array.isArray(topics) && topics.length) payload.topics = topics;
+  if (duration_minutes) payload.duration_minutes = duration_minutes;
+  if (voice) payload.voice = voice;
+  if (force) payload.force = true;
+  return generationManager.start(payload);
+}
+
+async function playLatestEpisode() {
+  const st = player.getState();
+  if (st.podcast) {
+    player.play();
+    return true;
+  }
+  let pods = await listLocalPodcasts();
+  if (!pods.length && navigator.onLine) {
+    try {
+      const res = await apiRequest("/api/podcasts");
+      pods = (res.podcasts || []).filter((p) => p.status === "completed");
+    } catch (_) {}
+  }
+  pods.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+  if (!pods.length) return false;
+  await player.loadPodcast(pods[0].id, true);
+  await navigate("player");
+  return true;
 }
 
 /* ==================== 4. PODCAST GENERATION ==================== */
@@ -947,12 +1088,18 @@ function renderGeneratePodcastView(container) {
         <div id="gen-topics-default-box" class="chip-grid" style="padding:0.65rem 0.85rem; background:#121620; border:1px solid var(--border); border-radius:10px;">
           ${defaultTopics.map((t) => `<span class="badge badge-accent">${escapeHtml(t)}</span>`).join("")}
         </div>
-        <div id="gen-topics-custom-box" class="chip-grid hidden" style="padding:0.75rem; background:#121620; border:1px solid var(--border-strong); border-radius:10px;">
-          ${allTopics
-            .map(
-              (t) => `<button type="button" class="chip gen-topic-chip ${defaultTopics.includes(t) ? "selected" : ""}" data-topic="${escapeHtml(t)}">${escapeHtml(t)}</button>`
-            )
-            .join("")}
+        <div id="gen-topics-custom-box" class="hidden" style="padding:0.75rem; background:#121620; border:1px solid var(--border-strong); border-radius:10px;">
+          <div id="gen-topics-custom-grid" class="chip-grid">
+            ${Array.from(new Set([...allTopics, ...defaultTopics]))
+              .map(
+                (t) => `<button type="button" class="chip gen-topic-chip ${defaultTopics.includes(t) ? "selected" : ""}" data-topic="${escapeHtml(t)}">${escapeHtml(t)}</button>`
+              )
+              .join("")}
+          </div>
+          <div style="display:flex; gap:0.5rem; margin-top:0.75rem; max-width:440px;">
+            <input id="gen-custom-topic-input" class="input" type="text" placeholder="Add custom topic for this episode..." />
+            <button type="button" id="gen-add-topic-btn" class="btn btn-secondary btn-sm">+ Add</button>
+          </div>
         </div>
       </div>
 
@@ -1050,6 +1197,36 @@ function renderGeneratePodcastView(container) {
 
   container.querySelectorAll(".gen-topic-chip").forEach((chip) => {
     chip.addEventListener("click", () => chip.classList.toggle("selected"));
+  });
+
+  const addGenCustomTopic = () => {
+    const input = container.querySelector("#gen-custom-topic-input");
+    const val = (input?.value || "").trim();
+    if (!val) return;
+    const grid = container.querySelector("#gen-topics-custom-grid");
+    const existing = Array.from(grid.querySelectorAll(".gen-topic-chip")).find(
+      (c) => c.dataset.topic.toLowerCase() === val.toLowerCase()
+    );
+    if (existing) {
+      existing.classList.add("selected");
+    } else {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chip gen-topic-chip selected";
+      btn.dataset.topic = val;
+      btn.textContent = val;
+      btn.addEventListener("click", () => btn.classList.toggle("selected"));
+      grid.appendChild(btn);
+    }
+    input.value = "";
+  };
+
+  container.querySelector("#gen-add-topic-btn")?.addEventListener("click", addGenCustomTopic);
+  container.querySelector("#gen-custom-topic-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addGenCustomTopic();
+    }
   });
 
   container.querySelectorAll(".gen-dur-chip").forEach((chip) => {
@@ -1522,18 +1699,18 @@ async function renderDiscoverNewsView(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Discover News</h1>
-        <p class="page-subtitle">Multi-source clustered stories filtered and ranked for your interests.</p>
+        <h1>News</h1>
+        <p class="page-subtitle">Today's stories, merged across sources and ranked for you.</p>
       </div>
-      <button id="disc-refresh-btn" class="btn btn-primary btn-sm">↻ Refresh Live Feeds</button>
+      <button id="disc-refresh-btn" class="btn btn-secondary btn-sm">↻ Refresh</button>
     </div>
 
-    <div style="display:flex; gap:0.6rem; margin-bottom:1rem;">
-      <input id="disc-search-input" class="input" type="text" placeholder="Search stories or topics live across feeds..." />
-      <button id="disc-search-btn" class="btn btn-secondary">Search</button>
-    </div>
+    <form id="disc-search-form" class="search-row" role="search">
+      <input id="disc-search-input" class="input" type="search" placeholder="Search stories or topics…" />
+      <button id="disc-search-btn" type="submit" class="btn btn-primary">Search</button>
+    </form>
 
-    <div class="chip-grid" style="margin-bottom:1.25rem;">
+    <div class="chip-scroll" style="margin-bottom:1.25rem;">
       <button class="chip selected disc-cat-chip" data-cat="">All</button>
       ${topics.map((t) => `<button class="chip disc-cat-chip" data-cat="${escapeHtml(t)}">${escapeHtml(t)}</button>`).join("")}
     </div>
@@ -1554,11 +1731,12 @@ async function renderDiscoverNewsView(container) {
       showToast(err.message);
     } finally {
       e.target.disabled = false;
-      e.target.textContent = "↻ Refresh Live Feeds";
+      e.target.textContent = "↻ Refresh";
     }
   });
 
-  container.querySelector("#disc-search-btn").addEventListener("click", async () => {
+  container.querySelector("#disc-search-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
     const q = container.querySelector("#disc-search-input").value.trim();
     if (!q) return renderStories(stories);
     try {
@@ -1633,8 +1811,23 @@ async function initApp() {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
 
+  document.querySelectorAll("[data-icon]").forEach((el) => {
+    el.innerHTML = icons[el.dataset.icon]?.(el.closest(".mob-nav-btn") ? 22 : 19) || "";
+  });
+
   document.querySelectorAll("[data-nav]").forEach((el) => {
     el.addEventListener("click", () => navigate(el.dataset.nav));
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && el.getAttribute("role") === "button") navigate(el.dataset.nav);
+    });
+  });
+
+  cue.mount({
+    navigate,
+    startBriefing,
+    playLatest: playLatestEpisode,
+    getRoute: () => appState.route,
+    getUserName: () => appState.user?.name || "",
   });
 
   document.getElementById("btn-mobile-menu")?.addEventListener("click", () => {
@@ -1656,6 +1849,7 @@ async function initApp() {
     clearAuthToken();
     player.pause();
     generationManager.dismiss();
+    setAuthToken(null);
     appState.user = null;
     appState.preferences = null;
     await navigate("landing");
@@ -1678,6 +1872,7 @@ async function initApp() {
 
   try {
     const meRes = await apiRequest("/api/auth/me");
+    if (meRes.token) setAuthToken(meRes.token);
     appState.user = meRes.user;
     await loadPreferences();
     generationManager.resumeIfPending();

@@ -31,7 +31,7 @@ Newscast transforms daily multi-source news into personalised audio podcasts wit
 | `GOOGLE_CLIENT_ID` | No | Google Identity Services Web client ID; enables Google sign-in when set |
 | `LLM_PROVIDER` | No | `gemini` (default), `openai`, `groq`, `openrouter`, or custom |
 | `LLM_API_KEY` | Recommended | API key for generative scripts, summaries, Q&A, and deep dives (never exposed to frontend). If unset, uses built-in deterministic source-grounded synthesis. |
-| `LLM_MODEL` | No | Model name (e.g., `gemini-2.5-flash`, `gpt-4o-mini`, `llama-3.3-70b-versatile`) |
+| `LLM_MODEL` | No | Model name (e.g., `gemini-3.5-flash-lite`, `gpt-4o-mini`, `llama-3.3-70b-versatile`) |
 | `LLM_BASE_URL` | No | Custom OpenAI-compatible base URL |
 | `NEWSAPI_KEY` | No | Optional NewsAPI.org key to supplement built-in RSS feeds |
 | `GNEWS_API_KEY` | No | Optional GNews.io key to supplement built-in RSS feeds |

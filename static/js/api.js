@@ -2,8 +2,8 @@ const AUTH_TOKEN_KEY = "newscast_auth_token";
 
 export function setAuthToken(token) {
   try {
-    if (token) sessionStorage.setItem(AUTH_TOKEN_KEY, token);
-    else sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
+    else localStorage.removeItem(AUTH_TOKEN_KEY);
   } catch (_) {}
 }
 
@@ -13,7 +13,7 @@ export function clearAuthToken() {
 
 function getAuthToken() {
   try {
-    return sessionStorage.getItem(AUTH_TOKEN_KEY) || "";
+    return localStorage.getItem(AUTH_TOKEN_KEY) || "";
   } catch (_) {
     return "";
   }

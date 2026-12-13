@@ -16,14 +16,13 @@ def _serializer():
     return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="newscast-auth")
 
 
-def generate_auth_token(user_id: int) -> str:
-    return _serializer().dumps({"user_id": user_id})
+def generate_auth_token(user_id: int, email: str = "", name: str = "") -> str:
+    return _serializer().dumps({"user_id": user_id, "email": email, "name": name})
 
 
 def verify_auth_token(token: str, max_age: int = 60 * 60 * 24 * 14):
     try:
-        data = _serializer().loads(token, max_age=max_age)
-        return data.get("user_id")
+        return _serializer().loads(token, max_age=max_age)
     except (BadSignature, SignatureExpired):
         return None
 
@@ -32,16 +31,41 @@ def get_current_user():
     if hasattr(g, "_current_user") and g._current_user is not None:
         return g._current_user
 
-    user_id = session.get("user_id")
-    if not user_id:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            user_id = verify_auth_token(auth_header[7:].strip())
+    token_data = None
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token_data = verify_auth_token(auth_header[7:].strip())
 
+    user_id = session.get("user_id") or (token_data.get("user_id") if isinstance(token_data, dict) else None)
     if not user_id:
         return None
 
     user = db.session.get(User, user_id)
+    rehydrate_email = (token_data.get("email") if isinstance(token_data, dict) else None) or session.get("user_email")
+    rehydrate_name = (token_data.get("name") if isinstance(token_data, dict) else None) or session.get("user_name") or "Listener"
+
+    if not user and rehydrate_email:
+        # Serverless cold-start /tmp DB rehydration from signed token or session cookie
+        existing_by_email = User.query.filter_by(email=rehydrate_email).first()
+        if existing_by_email:
+            user = existing_by_email
+        else:
+            user = User(
+                name=rehydrate_name,
+                email=rehydrate_email,
+                password_hash=generate_password_hash("rehydrated-session"),
+                onboarding_completed=True,
+            )
+            db.session.add(user)
+            db.session.flush()
+            db.session.add(
+                UserPreference(
+                    user_id=user.id,
+                    preferred_voice=current_app.config.get("TTS_DEFAULT_VOICE", "en-US-AndrewNeural"),
+                )
+            )
+            db.session.commit()
+
     g._current_user = user
     return user
 
@@ -191,7 +215,7 @@ def register():
         jsonify(
             {
                 "user": user.to_dict(),
-                "token": generate_auth_token(user.id),
+                "token": generate_auth_token(user.id, user.email, user.name),
             }
         ),
         201,
@@ -217,7 +241,7 @@ def login():
     return jsonify(
         {
             "user": user.to_dict(),
-            "token": generate_auth_token(user.id),
+            "token": generate_auth_token(user.id, user.email, user.name),
         }
     )
 
@@ -233,5 +257,10 @@ def me():
     user = get_current_user()
     if not user:
         return jsonify({"error": "Not authenticated"}), 401
-    return jsonify({"user": user.to_dict()})
+    return jsonify(
+        {
+            "user": user.to_dict(),
+            "token": generate_auth_token(user.id, user.email, user.name),
+        }
+    )
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = "newscast-shell-v2";
+const CACHE_NAME = "newscast-shell-v3";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -13,7 +13,9 @@ const SHELL_ASSETS = [
   "/static/js/assistant_panel.js",
   "/static/js/deep_dive.js",
   "/static/js/podcast_library.js",
-  "/static/js/storage_manager.js"
+  "/static/js/storage_manager.js",
+  "/static/js/cue.js",
+  "/static/js/icons.js"
 ];
 
 self.addEventListener("install", (event) => {

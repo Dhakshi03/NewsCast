@@ -1,8 +1,13 @@
+import base64
 import json
 import os
 import re
 from typing import Any, Optional
 import requests
+
+GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+# Set once a configured Gemini model turns out to be retired (404), so later calls skip the dead model.
+_gemini_model_override: Optional[str] = None
 
 
 class LLMClient:
@@ -16,12 +21,25 @@ class LLMClient:
 
         if not self.model:
             defaults = {
-                "gemini": "gemini-2.5-flash",
+                "gemini": GEMINI_FALLBACK_MODEL,
                 "openai": "gpt-4o-mini",
                 "groq": "llama-3.3-70b-versatile",
                 "openrouter": "google/gemini-2.5-flash",
             }
-            self.model = defaults.get(self.provider, "gemini-2.5-flash")
+            self.model = defaults.get(self.provider, GEMINI_FALLBACK_MODEL)
+        if self.provider == "gemini" and _gemini_model_override:
+            self.model = _gemini_model_override
+
+    def _gemini_post(self, payload: dict, timeout: float) -> requests.Response:
+        global _gemini_model_override
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent?key={self.api_key}"
+        resp = requests.post(url, json=payload, timeout=timeout)
+        if resp.status_code == 404 and self.model != GEMINI_FALLBACK_MODEL:
+            # Configured model was retired: switch to a current one and retry.
+            _gemini_model_override = GEMINI_FALLBACK_MODEL
+            self.model = GEMINI_FALLBACK_MODEL
+            return self._gemini_post(payload, timeout)
+        return resp
 
     def is_configured(self) -> bool:
         return bool(self.api_key)
@@ -73,6 +91,59 @@ class LLMClient:
                     return None
             return None
 
+    def transcribe_audio(self, audio_bytes: bytes, mime_type: str = "audio/webm") -> Optional[str]:
+        """Server-side speech-to-text fallback for browsers without working Web Speech recognition."""
+        if not self.api_key or not audio_bytes:
+            return None
+        mime = (mime_type or "audio/webm").split(";")[0].strip() or "audio/webm"
+        try:
+            if self.provider == "gemini":
+                payload = {
+                    "contents": [
+                        {
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "text": (
+                                        "Transcribe this short voice command exactly as spoken, in English. "
+                                        "Return only the transcript text with no quotes or commentary. "
+                                        "If there is no intelligible speech, return an empty string."
+                                    )
+                                },
+                                {"inline_data": {"mime_type": mime, "data": base64.b64encode(audio_bytes).decode("ascii")}},
+                            ],
+                        }
+                    ],
+                    "generationConfig": {"temperature": 0.0, "maxOutputTokens": 300},
+                }
+                resp = self._gemini_post(payload, timeout=30)
+                resp.raise_for_status()
+                candidates = resp.json().get("candidates") or []
+                if not candidates:
+                    return None
+                parts = candidates[0].get("content", {}).get("parts", [])
+                text = "".join(p.get("text", "") for p in parts).strip().strip('"')
+                return text or None
+
+            if self.provider in {"openai", "groq"} or self.base_url:
+                base = self.base_url or (
+                    "https://api.groq.com/openai/v1" if self.provider == "groq" else "https://api.openai.com/v1"
+                )
+                model = "whisper-large-v3-turbo" if self.provider == "groq" else "whisper-1"
+                ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4", "audio/mpeg": "mp3", "audio/wav": "wav"}.get(mime, "webm")
+                resp = requests.post(
+                    f"{base.rstrip('/')}/audio/transcriptions",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    files={"file": (f"speech.{ext}", audio_bytes, mime)},
+                    data={"model": model, "language": "en"},
+                    timeout=30,
+                )
+                resp.raise_for_status()
+                return (resp.json().get("text") or "").strip() or None
+        except Exception:
+            return None
+        return None
+
     def _call_gemini(
         self,
         system_prompt: str,
@@ -80,10 +151,6 @@ class LLMClient:
         temperature: float,
         max_tokens: int,
     ) -> Optional[str]:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent?key={self.api_key}"
-        )
         payload = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
@@ -92,7 +159,7 @@ class LLMClient:
                 "maxOutputTokens": max_tokens,
             },
         }
-        resp = requests.post(url, json=payload, timeout=25)
+        resp = self._gemini_post(payload, timeout=25)
         resp.raise_for_status()
         data = resp.json()
         candidates = data.get("candidates") or []

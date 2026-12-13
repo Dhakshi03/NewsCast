@@ -9,3 +9,4 @@ instance/
 audio_cache/
 .pytest_cache/
 tests/
+.claude/

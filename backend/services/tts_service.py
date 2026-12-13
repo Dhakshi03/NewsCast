@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import edge_tts
+from gtts import gTTS
 from mutagen.mp3 import MP3
 
 
@@ -182,6 +183,16 @@ async def _synthesize_segment_chunked_async(text: str, voice: str, timeout_sec: 
     return bytes(combined_bytes), combined_wbs
 
 
+def _synthesize_gtts_fallback(text: str, voice: str) -> bytes:
+    spoken = clean_text_for_tts(text)
+    if not spoken:
+        return b""
+    tld = "co.uk" if "en-GB" in voice else ("co.in" if "en-IN" in voice else "com")
+    buf = io.BytesIO()
+    gTTS(text=spoken, lang="en", tld=tld, slow=False).write_to_fp(buf)
+    return buf.getvalue()
+
+
 def synthesize_podcast_segments(
     segments: list[dict],
     voice: str,
@@ -220,7 +231,11 @@ def synthesize_podcast_segments(
                         await asyncio.sleep(0.4)
 
             if not audio_bytes:
-                raise RuntimeError(f"TTS synthesis failed on segment {seg_idx}: {repr(last_err)}")
+                try:
+                    audio_bytes = await asyncio.to_thread(_synthesize_gtts_fallback, script, voice)
+                    word_boundaries = []
+                except Exception as fallback_exc:
+                    raise RuntimeError(f"TTS synthesis failed on segment {seg_idx}: {repr(last_err)} | fallback: {repr(fallback_exc)}")
 
             completed_count += 1
             if on_progress:
