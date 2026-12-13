@@ -96,6 +96,7 @@ def hey_cue():
             search=result.get("search"),
             history=history[-8:],
             today=str(data.get("today") or date.today().strftime("%A, %B %d, %Y"))[:60],
+            spoken=bool(data.get("spoken")),
         )
     return jsonify(
         {
@@ -104,6 +105,7 @@ def hey_cue():
             "reply": ans.get("answer", ""),
             "story": ans.get("story_headline"),
             "sources": ans.get("sources", []),
+            "offer": ans.get("offer"),
         }
     )
 

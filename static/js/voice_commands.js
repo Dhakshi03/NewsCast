@@ -89,6 +89,21 @@ export function executePlaybackCommand(cmd, player) {
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const FALLBACK_ERRORS = new Set(["network", "service-not-allowed", "language-not-supported"]);
 const liveRecognizers = new Set();
+// Phones: the built-in recognizer often hears nothing on the 2nd+ use (one-mic-at-a-time, audio focus
+// after spoken replies). Recording + server transcription is reliable there, so phones always use it.
+const IS_PHONE =
+  /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+let sharedAudioCtx = null;
+/** Create/resume the analyser's AudioContext inside the tap, so phones don't keep it suspended. */
+function unlockAudioContext() {
+  try {
+    sharedAudioCtx = sharedAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume().catch(() => {});
+  } catch (_) {
+    sharedAudioCtx = null;
+  }
+}
 let speechServiceUnavailable = false; // set when the browser speech service itself is unavailable (not for one-off glitches)
 let activeCapture = null;
 
@@ -180,6 +195,9 @@ export function startVoiceRecognition({ onResult, onStatus, onError, onInterim }
     return null;
   }
 
+  const useRecorder = canRecordAudio() && (!SpeechRec || speechServiceUnavailable || IS_PHONE);
+  if (useRecorder) unlockAudioContext();
+
   let cancelled = false;
   let stopRequested = false;
   let inner = null;
@@ -206,7 +224,7 @@ export function startVoiceRecognition({ onResult, onStatus, onError, onInterim }
   (async () => {
     await releaseMic();
     if (cancelled) return;
-    inner = SpeechRec && !speechServiceUnavailable ? startWebSpeech(cb, 0) : startRecorder(cb);
+    inner = useRecorder ? startRecorder(cb) : startWebSpeech(cb, 0);
     if (!inner) {
       if (activeCapture === outer) activeCapture = null;
       return;
@@ -349,7 +367,7 @@ function startRecorder(cb) {
   let stopRequested = false;
   let stream = null;
   let recorder = null;
-  let audioCtx = null;
+  let sourceNode = null;
   let rafId = null;
   let hardTimer = null;
   const chunks = [];
@@ -358,7 +376,7 @@ function startRecorder(cb) {
     if (rafId) cancelAnimationFrame(rafId);
     clearTimeout(hardTimer);
     stream?.getTracks().forEach((t) => t.stop());
-    audioCtx?.close().catch(() => {});
+    try { sourceNode?.disconnect(); } catch (_) {}
   };
 
   const controller = {
@@ -423,11 +441,13 @@ function startRecorder(cb) {
 
     // Auto-stop: after ~1.3s of silence once speech started, 6s if nothing said, 15s max.
     try {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      audioCtx.resume?.().catch(() => {});
+      if (!sharedAudioCtx) unlockAudioContext();
+      const audioCtx = sharedAudioCtx;
+      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
-      audioCtx.createMediaStreamSource(stream).connect(analyser);
+      sourceNode = audioCtx.createMediaStreamSource(stream);
+      sourceNode.connect(analyser);
       const buf = new Uint8Array(analyser.fftSize);
       const t0 = performance.now();
       let spoke = false;
@@ -438,7 +458,7 @@ function startRecorder(cb) {
         let peak = 0;
         for (let i = 0; i < buf.length; i++) peak = Math.max(peak, Math.abs(buf[i] - 128));
         const now = performance.now();
-        if (peak > 14) {
+        if (peak > 10) {
           spoke = true;
           lastLoud = now;
         }

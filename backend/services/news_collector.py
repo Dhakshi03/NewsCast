@@ -373,17 +373,20 @@ def collect_news_for_preferences(topics: list[str], geo_coverage: Optional[dict]
     return _save_article_dicts(collected_dicts)
 
 
-STOPWORDS = set("a an the of on in at to for and or about from with by is are was were be been being this that these those its it's their his her new latest news story stories podcast episode".split())
+STOPWORDS = set("""a an the of on in at to for and or about from with by is are was were be been being this that these those its it's their his her new latest news story stories podcast episode today tonight yesterday recent recently current currently
+update updates happening happened going whats what's tell me more info information right now this week
+january february march april may june july august september october november december""".split())
 
 
 def focus_keywords(query: str) -> list[str]:
     words = re.findall(r"[a-z0-9]+", (query or "").lower())
-    return [w for w in words if len(w) > 2 and w not in STOPWORDS]
+    return [w for w in words if len(w) > 2 and w not in STOPWORDS and not re.fullmatch(r"(?:19|20)\d\d|\d+(?:st|nd|rd|th)?", w)]
 
 
 def collect_news_for_query(query: str, days: int = 7, limit: int = 14) -> list[NewsArticle]:
     """Recent reporting about one specific story/event, ranked by how well it matches the request."""
-    q = quote_plus(query.strip()[:150])
+    keywords = focus_keywords(query)
+    q = quote_plus((" ".join(keywords) if keywords else query.strip())[:150])
     feeds = [
         (f"https://news.google.com/rss/search?q={q}+when:{days}d&hl=en-US&gl=US&ceid=US:en", "Worldwide"),
         (f"https://news.google.com/rss/search?q={q}+when:{days}d&hl=en-IN&gl=IN&ceid=IN:en", "India"),
@@ -396,7 +399,6 @@ def collect_news_for_query(query: str, days: int = 7, limit: int = 14) -> list[N
                 collected.extend(fut.result() or [])
             except Exception:
                 pass
-    keywords = focus_keywords(query)
     seen = set()
     scored = []
     for item in collected:

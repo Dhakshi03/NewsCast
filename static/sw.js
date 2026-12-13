@@ -1,4 +1,4 @@
-const CACHE_NAME = "newscast-shell-v6";
+const CACHE_NAME = "newscast-shell-v8";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -15,7 +15,9 @@ const SHELL_ASSETS = [
   "/static/js/podcast_library.js",
   "/static/js/storage_manager.js",
   "/static/js/cue.js",
-  "/static/js/icons.js"
+  "/static/js/icons.js",
+  "/static/icons/icon-192.png",
+  "/static/icons/apple-touch-icon.png"
 ];
 
 self.addEventListener("install", (event) => {

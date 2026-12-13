@@ -63,6 +63,16 @@ def create_app(test_config: dict | None = None) -> Flask:
         resp.headers["Service-Worker-Allowed"] = "/"
         return resp
 
+    @app.route("/favicon.ico")
+    def favicon():
+        return send_from_directory(Path(app.static_folder) / "icons", "favicon.ico", mimetype="image/x-icon")
+
+    @app.route("/apple-touch-icon.png")
+    @app.route("/apple-touch-icon-precomposed.png")
+    def apple_touch_icon():
+        # iOS asks for this path directly when no link tag was seen yet.
+        return send_from_directory(Path(app.static_folder) / "icons", "apple-touch-icon.png", mimetype="image/png")
+
     @app.route("/manifest.json")
     def manifest():
         return send_from_directory(app.static_folder, "manifest.json", mimetype="application/manifest+json")

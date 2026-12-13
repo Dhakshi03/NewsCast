@@ -100,7 +100,8 @@ def _parse_generate(low: str, voices: list[dict]) -> Optional[dict]:
     low = NUMBER_WORD_RE.sub(lambda m: str(NUMBER_WORDS[m.group(1)]), low.replace("-", " "))
     wants_generate = re.search(r"\b(generate|create|make|build|prepare|produce|cook up|whip up|give me|i want|get me)\b", low)
     about_podcast = re.search(r"\b(podcast|briefing|episode|bulletin|news ?cast|rundown)\b", low)
-    if not about_podcast or not (wants_generate or len(low.split()) <= 6):
+    bare_with_length = len(low.split()) <= 6 and re.search(r"\d+\s*(?:min|mins|minute|minutes)\b", low) and "?" not in low
+    if not about_podcast or not (wants_generate or bare_with_length):
         return None
 
     duration = None
@@ -246,7 +247,7 @@ CAPABILITIES = """What Cue can do inside Newscast:
 - playback: control the episode that is playing: pause, resume, next_story, prev_story, repeat_story, rewind_15, forward_15, set_speed (0.5-2.0).
 - play_latest: play the most recent finished episode.
 - answer: answer ANY question: current events, general knowledge, explanations, definitions, how-tos, advice, opinions on the news.
-  Set search to a short news-search phrase when the answer depends on recent or current events (else null), and
+  Set search to 1-5 key search words when the answer depends on recent or current events (no dates, no words like news/today/latest; else null), and
   about_episode to true only when they ask about the episode/story they are listening to right now ("this", "that story").
 - reply: talk directly: small talk, questions about Cue/the app, a short clarifying question when the request is ambiguous,
   or explain politely when something isn't possible and offer the closest thing you CAN do."""
@@ -277,7 +278,11 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
         '"search": string or null, "about_episode": bool, "topic": string or null, "route": string or null, "playback_action": string or null, "speed": number or null, '
         '"reply": "one or two short, warm, spoken-style sentences (no markdown) saying what you are doing, or your answer"}\n\n'
         f"{CAPABILITIES}\n\n"
-        "Rules: Read the WHOLE request, including dates, conditions and negations. A polite question like 'can you make my podcast' is a request. "
+        "Rules: Read the WHOLE request, including dates, conditions and negations. "
+        "Use generate_podcast ONLY when the user explicitly asks you to make/generate/create/produce a podcast, episode or briefing, "
+        "or says yes to your offer to make one (check the conversation). A polite 'can you make my podcast' counts as asking. "
+        "Questions or curiosity about a story ('tell me about X', 'what's happening with X', 'anything new on X?') are answer, never generate_podcast. "
+        "When unsure, choose answer. "
         "If they ask for something impossible (e.g. a podcast for a specific past date), use action reply: say clearly it isn't possible and why in a few words, "
         "and offer the closest alternative (today's briefing, or a deep dive on that period's story). "
         "Use the conversation so far for follow-ups like 'make it 10 minutes instead' or 'yes, do that'. "
@@ -285,7 +290,7 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
         "put a short news-search phrase for it in focus (e.g. 'politicians passport details leak') and leave topics null; never widen it into a broad topic. "
         "Fill topics/duration_minutes/voice ONLY with what the user asked for (map descriptions like 'British female' to a voice id); "
         "leave them null to keep defaults. force_new is true only if they explicitly ask for a fresh/another/regenerated episode. "
-        "Any question (news or not) is answer; 'tell me more' or 'explain' about a story is answer too. Use deep_dive only when they ask for a deep dive or in-depth research. "
+        "Any question (news or not) is answer; 'tell me more' or 'explain' about a story is answer too. Use deep_dive only when they explicitly ask for a deep dive. "
         "Never state news facts in reply; use answer for those."
     )
     user = (
@@ -374,7 +379,7 @@ def _recent_clusters(limit: int = 15):
 
 
 def answer_general_news_question(
-    question: str, search: Optional[str] = None, history: Optional[list] = None, today: str = ""
+    question: str, search: Optional[str] = None, history: Optional[list] = None, today: str = "", spoken: bool = False
 ) -> dict:
     """Answer any question. Uses today's stories or a fresh news search when it's about current events,
     and general knowledge otherwise."""
@@ -405,15 +410,34 @@ def answer_general_news_question(
         news_items = [{"title": c["title"], "summary": (c.get("summary") or "")[:400], "source": c.get("primary_source", ""),
                        "sources": (c.get("sources") or [])[:1]} for c in clusters[:6]]
 
+    # Offer (never auto-start) a podcast when the question is about a news story.
+    offer_focus = None
+    if search and news_items:
+        offer_focus = search
+    elif matched:
+        offer_focus = " ".join(focus_keywords(question)[:6]) or None
+
     client = get_llm_client()
     if client.is_configured():
         ctx = "\n\n".join(f"[{i + 1}] {n['title']} ({n['source']})\n{n['summary']}" for i, n in enumerate(news_items[:6]))
+        style = (
+            "This will be read aloud: reply in 2-4 natural spoken sentences, no lists or symbols. "
+            if spoken
+            else "Reply like a friendly, smart chat assistant: clear and conversational, usually 2-3 short paragraphs "
+            "(under about 150 words). Use a simple list with '- ' only when it genuinely helps. No markdown headings, bold or links. "
+        )
         system = (
-            "You are Cue, the friendly, knowledgeable voice assistant in the Newscast app. Answer the user's question directly "
-            "in 2-5 short sentences that sound natural read aloud. No markdown or lists. "
-            "If news reports are provided and relevant, base current facts on them and mention the source naturally. "
+            "You are Cue, the warm, curious and knowledgeable assistant in the Newscast app. Talk like a helpful friend: "
+            "answer the question directly first, then add useful context. "
+            + style
+            + "If news reports are provided and relevant, base current facts on them and mention sources naturally. "
             "Otherwise answer from your own knowledge. For fast-changing facts you can't confirm from the reports, say briefly that it may have changed. "
-            "Never make up news events."
+            "Never make up news events. "
+            + (
+                "Finish with one short, friendly question asking if they'd like you to make a quick podcast episode about this story."
+                if offer_focus
+                else "Don't offer to make podcasts."
+            )
         )
         user = (
             f"Today's date: {today or 'unknown'}\n"
@@ -421,10 +445,10 @@ def answer_general_news_question(
             + (f"Recent news reports:\n{ctx}\n\n" if ctx else "No news reports matched this question.\n\n")
             + f"Question: {question}"
         )
-        text = client.generate_text(system, user, temperature=0.3, max_tokens=500)
+        text = client.generate_text(system, user, temperature=0.4, max_tokens=700)
         if text:
             sources = [s for n in news_items[:3] for s in n["sources"]] if news_items else []
-            return {"answer": text.strip(), "sources": sources}
+            return {"answer": text.strip(), "sources": sources, "offer": {"focus": offer_focus} if offer_focus else None}
 
     if news_items:
         top = news_items[0]

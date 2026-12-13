@@ -1613,7 +1613,7 @@ a:hover {
 
 .cue-form {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 0.45rem;
   padding: 0.65rem 0.75rem;
   border-top: 1px solid var(--border);
@@ -1622,14 +1622,19 @@ a:hover {
 .cue-input {
   flex: 1;
   min-width: 0;
-  height: 44px;
-  padding: 0 0.9rem;
-  border-radius: 999px;
+  min-height: 44px;
+  max-height: 132px;
+  padding: 0.62rem 0.95rem;
+  border-radius: 22px;
   border: 1px solid var(--border);
   background: #11151E;
   color: var(--text-primary);
   font-family: inherit;
   font-size: 16px;
+  line-height: 1.35;
+  resize: none;
+  overflow-y: hidden;
+  display: block;
 }
 
 .cue-input:focus { outline: none; border-color: var(--accent); }

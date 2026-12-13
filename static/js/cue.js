@@ -60,7 +60,7 @@ class CueAgent {
         <div id="cue-feed" class="cue-feed" aria-live="polite"></div>
         <div id="cue-live" class="cue-live hidden"></div>
         <form id="cue-form" class="cue-form" autocomplete="off">
-          <input id="cue-input" class="cue-input" type="text" placeholder="Ask Cue anything…" aria-label="Message Cue" />
+          <textarea id="cue-input" class="cue-input" rows="1" placeholder="Ask Cue anything…" aria-label="Message Cue" enterkeyhint="send"></textarea>
           <button id="cue-mic" type="button" class="cue-mic" aria-label="Speak to Cue">${icons.mic(20)}</button>
           <button id="cue-send" type="submit" class="cue-send" aria-label="Send">${icons.send(18)}</button>
         </form>
@@ -105,8 +105,17 @@ class CueAgent {
       const text = this.input.value.trim();
       if (!text) return;
       this.input.value = "";
+      this.autosize();
       this.lastInputWasVoice = false;
       this.handle(text);
+    });
+    // Grow with the text (wraps onto new lines); Enter sends, Shift+Enter adds a line.
+    this.input.addEventListener("input", () => this.autosize());
+    this.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        root.querySelector("#cue-form").requestSubmit();
+      }
     });
     root.querySelector("#cue-wake-toggle").addEventListener("change", (e) => this.setWake(e.target.checked));
     root.querySelector("#cue-speak-toggle").addEventListener("change", (e) => {
@@ -123,6 +132,14 @@ class CueAgent {
     });
 
     this.renderFeed();
+  }
+
+  autosize() {
+    const el = this.input;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    el.style.overflowY = el.scrollHeight > 132 ? "auto" : "hidden";
   }
 
   setVisible(visible) {
@@ -469,6 +486,7 @@ class CueAgent {
             .slice(-8)
             .map((m) => ({ role: m.role, text: m.text })),
           route: this.hooks.getRoute(),
+          spoken: this.lastInputWasVoice,
           is_playing: pState.isPlaying,
           // Only ground answers in the episode when the user is actually listening to it.
           podcast_id: inEpisode ? pState.podcast.id : null,
@@ -533,8 +551,20 @@ class CueAgent {
         return;
       }
       case "answer":
-      default:
-        this.reply(res.reply || "I don't have an answer for that yet.", { sources: res.sources });
+      default: {
+        let actionLabel;
+        let actionId;
+        const focus = res.offer?.focus;
+        if (focus) {
+          actionId = `a${++this.actionSeq}`;
+          actionLabel = "🎙 Make a podcast on this";
+          this.actions[actionId] = () => {
+            this.lastInputWasVoice = false;
+            this.handle(`Yes, make a podcast about ${focus}`);
+          };
+        }
+        this.reply(res.reply || "I don't have an answer for that yet.", { sources: res.sources, actionLabel, actionId });
+      }
     }
   }
 
