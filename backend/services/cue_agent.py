@@ -146,60 +146,125 @@ def _parse_navigation(low: str) -> Optional[dict]:
     return None
 
 
-def _parse_deterministic(text: str, voices: list[dict]) -> Optional[dict]:
-    low = re.sub(r"\s+", " ", text.lower()).strip()
+# Words that mean a request needs real understanding (dates, conditions, questions, follow-ups),
+# so the quick keyword matcher must not act on it.
+NUANCE_RE = re.compile(
+    r"\b(yesterday|tomorrow|tonight|last (?:week|month|night|year|time)|next (?:week|month)|ago|earlier|"
+    r"jan(?:uary)?|feb(?:ruary)?|march|apr(?:il)?|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+    r"20\d\d|\d{1,2}(?:st|nd|rd|th)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|"
+    r"instead|again|that one|same as|previous|don'?t|do not|without|except|not|can you|could you|would you|"
+    r"is it possible|possible|how|why|what if|should|if)\b",
+    re.IGNORECASE,
+)
+DATE_RE = re.compile(
+    r"\b(yesterday|tomorrow|last (?:week|month|year)|next (?:week|month)|\d+ days? ago|"
+    r"(?:jan(?:uary)?|feb(?:ruary)?|march|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s*\d{1,2}|"
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*|20\d\d)\b",
+    re.IGNORECASE,
+)
 
-    gen = _parse_generate(low, voices)
-    if gen:
-        return gen
+PLAYBACK_LABELS = {
+    "pause": "Paused.",
+    "resume": "Resuming.",
+    "next_story": "Skipping to the next story.",
+    "prev_story": "Going back a story.",
+    "repeat_story": "Repeating this story.",
+    "rewind_15": "Rewinding 15 seconds.",
+    "forward_15": "Jumping ahead 15 seconds.",
+}
 
+
+def _parse_fast(text: str) -> Optional[dict]:
+    """Instant handling for short, unambiguous commands (playback, opening a page)."""
+    low = re.sub(r"\s+", " ", text.lower()).strip(" .!")
+    if len(low.split()) > 7 or NUANCE_RE.search(low) or "?" in low:
+        return None
+    parsed = parse_local_voice_command(text)
+    if parsed["type"] == "playback":
+        reply = PLAYBACK_LABELS.get(parsed["action"]) or f"Speed set to {parsed.get('value')}x."
+        return {"action": "playback", "command": parsed, "reply": reply}
     if re.search(r"\b(play|listen to|resume)\b.*\b(latest|last|today'?s?|recent|my)\b.*\b(podcast|briefing|episode)\b", low):
         return {"action": "play_latest", "reply": "Playing your latest briefing."}
+    return _parse_navigation(low)
 
+
+def _parse_keywords(text: str, voices: list[dict]) -> Optional[dict]:
+    """Backup interpreter for when no LLM is available (or it fails)."""
+    low = re.sub(r"\s+", " ", text.lower()).strip()
+    gen = _parse_generate(low, voices)
+    if gen:
+        if DATE_RE.search(low) and not re.search(r"\btoday'?s?\b", low):
+            return {
+                "action": "reply",
+                "reply": (
+                    "I can only build briefings from the latest news, so I can't make one for a past or future date. "
+                    "I can make today's briefing, or set up a deep dive on a story from that time."
+                ),
+            }
+        return gen
     deep = re.search(r"\bdeep ?dive\s+(?:on|into|about)\s+(.+)$", low)
     if deep:
         topic = deep.group(1).strip(" .?!")
         return {"action": "deep_dive", "topic": topic, "reply": f"Setting up a deep dive on {topic}."}
+    return _parse_fast(text)
 
-    nav = _parse_navigation(low)
-    if nav:
-        return nav
 
-    parsed = parse_local_voice_command(text)
-    if parsed["type"] == "playback":
-        labels = {
-            "pause": "Paused.",
-            "resume": "Resuming.",
-            "next_story": "Skipping to the next story.",
-            "prev_story": "Going back a story.",
-            "repeat_story": "Repeating this story.",
-            "rewind_15": "Rewinding 15 seconds.",
-            "forward_15": "Jumping ahead 15 seconds.",
-            "set_speed": f"Speed set to {parsed.get('value')}x.",
-        }
-        return {"action": "playback", "command": parsed, "reply": labels.get(parsed["action"], "Okay.")}
-    return None
+CAPABILITIES = """What Cue can do inside Newscast:
+- generate_podcast: make a NEW audio news briefing from the LATEST news (collected right now from live feeds).
+  Options: topics (any topics), duration_minutes (1-45), voice (one of the listed voice ids). Unset options use the user's saved defaults.
+  It CANNOT make a briefing for a past or future date, and cannot fetch old news archives.
+- deep_dive: research one story/topic in depth (article + optional long podcast). Works for any subject, including past events, using current reporting about it.
+- navigate: open a page. Routes: dashboard (Today's briefing), discover (news feed), my-podcasts (library), my-deep-dives, settings, player.
+- playback: control the episode that is playing: pause, resume, next_story, prev_story, repeat_story, rewind_15, forward_15, set_speed (0.5-2.0).
+- play_latest: play the most recent finished episode.
+- answer_news: answer a question about current news (the server will ground it in today's stories).
+- reply: talk directly: answer questions about Cue/the app, ask a short clarifying question when the request is ambiguous,
+  or explain politely when something isn't possible and offer the closest thing you CAN do."""
+
+
+def _format_history(history: list) -> str:
+    lines = []
+    for m in (history or [])[-8:]:
+        role = "User" if m.get("role") == "user" else "Cue"
+        text = str(m.get("text") or "").strip().replace("\n", " ")
+        if text:
+            lines.append(f"{role}: {text[:300]}")
+    return "\n".join(lines) or "(none)"
 
 
 def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[dict]:
     client = get_llm_client()
     if not client.is_configured():
         return None
-    voice_list = ", ".join(f"{v['name']} ({v['id']})" for v in voices)
+    prefs = context.get("prefs") or {}
+    voice_list = ", ".join(f"{v['name']} = {v['id']} ({v.get('accent', '')}, {v.get('gender', '')})" for v in voices)
+    default_voice = next((v["name"] for v in voices if v["id"] == prefs.get("preferred_voice")), "Andrew")
     system = (
-        "You are Cue, the voice assistant inside Newscast, a personalised AI news-podcast app. "
-        "Classify the user's request into exactly one action and return JSON with keys: "
-        '"action" (one of generate_podcast, navigate, playback, play_latest, deep_dive, answer), '
-        '"topics" (list of short topic names or null), "duration_minutes" (int 1-45 or null), '
-        '"voice" (voice id or null), "route" (one of dashboard, discover, my-podcasts, my-deep-dives, settings, player or null), '
-        '"playback_action" (pause, resume, next_story, prev_story, repeat_story, rewind_15, forward_15, set_speed or null), '
-        '"speed" (number or null), "topic" (string for deep_dive or null), "reply" (one short friendly sentence confirming what you will do). '
-        "Use generate_podcast when they want a new briefing/podcast/episode made; leave topics/duration/voice null to keep their defaults. "
-        "Use answer for any question about news or anything else. "
-        f"Available voices: {voice_list}."
+        "You are Cue, the voice assistant of Newscast, a personalised AI news-podcast app. "
+        "Decide what the user wants and respond with ONE JSON object:\n"
+        '{"action": "generate_podcast|deep_dive|navigate|playback|play_latest|answer_news|reply", '
+        '"topics": [..] or null, "duration_minutes": int or null, "voice": voice id or null, "force_new": bool, '
+        '"topic": string or null, "route": string or null, "playback_action": string or null, "speed": number or null, '
+        '"reply": "one or two short, warm, spoken-style sentences (no markdown) saying what you are doing, or your answer"}\n\n'
+        f"{CAPABILITIES}\n\n"
+        "Rules: Read the WHOLE request, including dates, conditions and negations. A polite question like 'can you make my podcast' is a request. "
+        "If they ask for something impossible (e.g. a podcast for a specific past date), use action reply: say clearly it isn't possible and why in a few words, "
+        "and offer the closest alternative (today's briefing, or a deep dive on that period's story). "
+        "Use the conversation so far for follow-ups like 'make it 10 minutes instead' or 'yes, do that'. "
+        "Fill topics/duration_minutes/voice ONLY with what the user asked for (map descriptions like 'British female' to a voice id); "
+        "leave them null to keep defaults. force_new is true only if they explicitly ask for a fresh/another/regenerated episode. "
+        "'Tell me more', 'explain' or any question about a story is answer_news; use deep_dive only when they ask for a deep dive or in-depth research. "
+        "Never invent news facts in reply; use answer_news for news questions."
     )
-    user = f"User request: {text}\nCurrent page: {context.get('route') or 'unknown'}\nIs a podcast playing: {bool(context.get('is_playing'))}"
-    data = client.generate_json(system, user, temperature=0.1, max_tokens=400)
+    user = (
+        f"Today's date: {context.get('today') or 'unknown'}\n"
+        f"Current page: {context.get('route') or 'unknown'}; podcast playing: {bool(context.get('is_playing'))}\n"
+        f"User defaults: topics={prefs.get('topics') or []}, duration={prefs.get('podcast_duration_minutes') or 5} min, voice={default_voice}\n"
+        f"Voices: {voice_list}\n\n"
+        f"Conversation so far:\n{_format_history(context.get('history'))}\n\n"
+        f"User now says: {text}"
+    )
+    data = client.generate_json(system, user, temperature=0.15, max_tokens=900)
     if not isinstance(data, dict):
         return None
 
@@ -207,10 +272,7 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
     reply = (data.get("reply") or "").strip()
     if action == "generate_podcast":
         topics = data.get("topics")
-        if isinstance(topics, list):
-            topics = [t for t in (_normalize_topic(str(x)) for x in topics) if t] or None
-        else:
-            topics = None
+        topics = [t for t in (_normalize_topic(str(x)) for x in topics) if t] or None if isinstance(topics, list) else None
         dur = data.get("duration_minutes")
         try:
             dur = max(1, min(45, int(dur))) if dur else None
@@ -219,16 +281,16 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
         voice = data.get("voice") if any(v["id"] == data.get("voice") for v in voices) else None
         return {
             "action": "generate_podcast",
-            "params": {"topics": topics, "duration_minutes": dur, "voice": voice, "force": False},
+            "params": {"topics": topics, "duration_minutes": dur, "voice": voice, "force": bool(data.get("force_new"))},
             "reply": reply or "Generating your briefing.",
         }
     if action == "navigate" and data.get("route") in ROUTES:
         return {"action": "navigate", "route": data["route"], "reply": reply or f"Opening {ROUTES[data['route']]}."}
-    if action == "playback" and data.get("playback_action"):
+    if action == "playback" and data.get("playback_action") in {*PLAYBACK_LABELS, "set_speed"}:
         cmd = {"type": "playback", "action": data["playback_action"]}
         if data["playback_action"] == "set_speed":
             try:
-                cmd["value"] = float(data.get("speed") or 1.0)
+                cmd["value"] = min(2.0, max(0.5, float(data.get("speed") or 1.0)))
             except (TypeError, ValueError):
                 cmd["value"] = 1.0
         return {"action": "playback", "command": cmd, "reply": reply or "Okay."}
@@ -236,18 +298,31 @@ def _parse_with_llm(text: str, voices: list[dict], context: dict) -> Optional[di
         return {"action": "play_latest", "reply": reply or "Playing your latest briefing."}
     if action == "deep_dive" and data.get("topic"):
         return {"action": "deep_dive", "topic": str(data["topic"]), "reply": reply or "Setting up a deep dive."}
+    if action == "reply" and reply:
+        return {"action": "reply", "reply": reply}
+    if action == "answer_news":
+        return {"action": "answer"}
     return None
 
 
+def _generation_summary(params: dict, voices: list[dict], prefs: dict) -> str:
+    topics = params.get("topics") or prefs.get("topics") or []
+    dur = params.get("duration_minutes") or prefs.get("podcast_duration_minutes") or 5
+    voice_id = params.get("voice") or prefs.get("preferred_voice")
+    voice = next((v["name"] for v in voices if v["id"] == voice_id), "Andrew")
+    topic_txt = ", ".join(topics[:4]) + (f" +{len(topics) - 4}" if len(topics) > 4 else "") if topics else "Your topics"
+    return f"{topic_txt} · {dur} min · {voice}"
+
+
 def interpret_cue_request(text: str, voices: list[dict], context: Optional[dict] = None) -> dict:
-    """Returns an action dict; action == 'answer' means the caller should answer the question."""
+    """Returns an action dict; action == 'answer' means the caller should answer it as a news question."""
     context = context or {}
     cleaned = strip_wake_phrase(text)
-    result = _parse_deterministic(cleaned, voices)
-    if result is None:
-        result = _parse_with_llm(cleaned, voices, context)
+    result = _parse_fast(cleaned) or _parse_with_llm(cleaned, voices, context) or _parse_keywords(cleaned, voices)
     if result is None:
         result = {"action": "answer"}
+    if result["action"] == "generate_podcast":
+        result["summary"] = _generation_summary(result.get("params") or {}, voices, context.get("prefs") or {})
     result["query"] = cleaned
     return result
 

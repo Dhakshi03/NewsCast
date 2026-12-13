@@ -1,6 +1,8 @@
+from datetime import date
+
 from flask import Blueprint, jsonify, request
 from backend.auth import get_current_user, login_required
-from backend.preferences import AVAILABLE_VOICES
+from backend.preferences import AVAILABLE_VOICES, get_or_create_preference, serialize_preferences
 from backend.services.assistant_service import answer_contextual_question
 from backend.services.cue_agent import answer_general_news_question, interpret_cue_request
 from backend.services.llm_client import get_llm_client
@@ -64,10 +66,17 @@ def hey_cue():
     if not raw:
         return jsonify({"error": "Say or type something for Cue"}), 400
 
+    history = data.get("history") if isinstance(data.get("history"), list) else []
     result = interpret_cue_request(
         raw,
         AVAILABLE_VOICES,
-        {"route": data.get("route"), "is_playing": data.get("is_playing")},
+        {
+            "route": data.get("route"),
+            "is_playing": data.get("is_playing"),
+            "today": str(data.get("today") or date.today().strftime("%A, %B %d, %Y"))[:60],
+            "history": history[-8:],
+            "prefs": serialize_preferences(get_or_create_preference(user.id)),
+        },
     )
     if result["action"] != "answer":
         return jsonify(result)

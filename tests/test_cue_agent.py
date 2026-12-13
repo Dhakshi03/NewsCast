@@ -43,3 +43,14 @@ def test_questions_fall_through_to_answer(monkeypatch):
 def test_cue_endpoint_requires_auth(client):
     resp = client.post("/api/assistant/cue", json={"query": "open news"})
     assert resp.status_code == 401
+
+
+def test_past_date_podcast_is_not_silently_generated(monkeypatch):
+    res = _ask("is it possible for you to generate Dec 1, 2026's podcast", monkeypatch)
+    assert res["action"] == "reply"
+    assert "date" in res["reply"]
+
+
+def test_questions_are_not_treated_as_playback(monkeypatch):
+    res = _ask("why did the market pause trading today?", monkeypatch)
+    assert res["action"] == "answer"

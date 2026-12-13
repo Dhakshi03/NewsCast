@@ -35,14 +35,21 @@ def get_current_user():
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
         token_data = verify_auth_token(auth_header[7:].strip())
+    if not isinstance(token_data, dict):
+        token_data = {}
 
-    user_id = session.get("user_id") or (token_data.get("user_id") if isinstance(token_data, dict) else None)
-    if not user_id:
+    # The signed token is the source of truth; the cookie session is a fallback.
+    user_id = token_data.get("user_id") or session.get("user_id")
+    rehydrate_email = (token_data.get("email") or session.get("user_email") or "").strip().lower() or None
+    rehydrate_name = token_data.get("name") or session.get("user_name") or "Listener"
+    if not user_id and not rehydrate_email:
         return None
 
-    user = db.session.get(User, user_id)
-    rehydrate_email = (token_data.get("email") if isinstance(token_data, dict) else None) or session.get("user_email")
-    rehydrate_name = (token_data.get("name") if isinstance(token_data, dict) else None) or session.get("user_name") or "Listener"
+    user = db.session.get(User, user_id) if user_id else None
+    if user and rehydrate_email and (user.email or "").lower() != rehydrate_email:
+        # On serverless each instance may have its own database, so the same numeric id
+        # can belong to a different person here. Never trust the id over the signed email.
+        user = None
 
     if not user and rehydrate_email:
         # Serverless cold-start /tmp DB rehydration from signed token or session cookie
@@ -68,6 +75,13 @@ def get_current_user():
 
     g._current_user = user
     return user
+
+
+def _remember_session(user) -> None:
+    session["user_id"] = user.id
+    session["user_email"] = user.email
+    session["user_name"] = user.name
+    session.permanent = True
 
 
 def login_required(fn):
@@ -169,9 +183,8 @@ def google_login():
                 user = identity.user
 
     session.clear()
-    session["user_id"] = user.id
-    session.permanent = True
-    return jsonify({"user": user.to_dict(), "token": generate_auth_token(user.id)})
+    _remember_session(user)
+    return jsonify({"user": user.to_dict(), "token": generate_auth_token(user.id, user.email, user.name)})
 
 
 @auth_bp.route("/register", methods=["POST"])
@@ -208,8 +221,7 @@ def register():
     db.session.add(pref)
     db.session.commit()
 
-    session["user_id"] = user.id
-    session.permanent = True
+    _remember_session(user)
 
     return (
         jsonify(
@@ -235,8 +247,7 @@ def login():
     if not user or not check_password_hash(user.password_hash, password):
         return jsonify({"error": "Invalid email or password"}), 401
 
-    session["user_id"] = user.id
-    session.permanent = True
+    _remember_session(user)
 
     return jsonify(
         {
@@ -248,7 +259,7 @@ def login():
 
 @auth_bp.route("/logout", methods=["POST"])
 def logout():
-    session.pop("user_id", None)
+    session.clear()
     return jsonify({"message": "Logged out successfully"})
 
 

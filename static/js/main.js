@@ -820,23 +820,19 @@ async function renderDashboard(container) {
   const localPods = await listLocalPodcasts();
   const localDDs = await listLocalDeepDives();
 
-  let stories = [];
   let podcasts = localPods;
   let deepDives = localDDs;
+  // News can take seconds (live feed collection), so it loads after the page is shown.
+  const newsPromise = navigator.onLine ? apiRequest("/api/news").catch(() => null) : Promise.resolve(null);
 
   if (navigator.onLine) {
     try {
-      const [podRes, ddRes, newsRes] = await Promise.all([
-        apiRequest("/api/podcasts"),
-        apiRequest("/api/deep-dives"),
-        apiRequest("/api/news"),
-      ]);
+      const [podRes, ddRes] = await Promise.all([apiRequest("/api/podcasts"), apiRequest("/api/deep-dives")]);
       const srvPods = podRes.podcasts || [];
       const map = new Map(srvPods.map((p) => [Number(p.id), p]));
       for (const l of localPods) map.set(Number(l.id), { ...(map.get(Number(l.id)) || {}), ...l });
       podcasts = Array.from(map.values()).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
       deepDives = ddRes.deep_dives?.length ? ddRes.deep_dives : localDDs;
-      stories = (newsRes.stories || []).slice(0, 6);
     } catch (_) {}
   }
   if (appState.route !== "dashboard") return;
@@ -892,26 +888,9 @@ async function renderDashboard(container) {
 
     <section class="dash-section">
       <div class="section-head"><h2>Top stories</h2><button id="dash-more-news" class="link-btn">All news ${icons.chevron(14)}</button></div>
-      ${
-        stories.length
-          ? `<div class="story-rail">
-              ${stories
-                .map(
-                  (s) => `
-                <article class="story-card dash-story-card" data-id="${s.id}" tabindex="0">
-                  ${s.image_url ? `<img class="story-img" src="${escapeHtml(s.image_url)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
-                  <div class="story-body">
-                    <div class="story-meta"><span class="badge badge-accent">${escapeHtml(s.category)}</span><span>${s.source_count} source${s.source_count === 1 ? "" : "s"}</span></div>
-                    <h3>${escapeHtml(s.title)}</h3>
-                    <p>${escapeHtml((s.summary || "").slice(0, 120))}${(s.summary || "").length > 120 ? "…" : ""}</p>
-                    <button class="btn btn-ghost btn-sm dash-dd-story" data-id="${s.id}" data-title="${escapeHtml(s.title)}">❖ Deep dive</button>
-                  </div>
-                </article>`
-                )
-                .join("")}
-            </div>`
-          : `<div class="card empty-card"><p>${navigator.onLine ? "No stories yet." : "You're offline."} Open News to fetch the latest reporting.</p></div>`
-      }
+      <div id="dash-stories">
+        <div class="story-rail">${'<div class="story-card skeleton"><div class="story-img"></div><div class="story-body"><i></i><i></i><i></i></div></div>'.repeat(3)}</div>
+      </div>
     </section>
 
     ${
@@ -1001,21 +980,46 @@ async function renderDashboard(container) {
   container.querySelectorAll(".dash-play-pod").forEach((b) => (b.onclick = () => playEpisode(Number(b.dataset.id))));
   container.querySelectorAll(".dash-open-dd").forEach((b) => (b.onclick = () => navigate("deep-dive", { sessionId: Number(b.dataset.id) })));
 
-  container.querySelectorAll(".dash-story-card").forEach((el) => {
-    const open = () => navigate("story", { clusterId: Number(el.dataset.id) });
-    el.addEventListener("click", (e) => {
-      if (e.target.closest(".dash-dd-story")) return;
-      open();
-    });
-    el.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && e.target === el) open();
-    });
-  });
+  const storiesEl = container.querySelector("#dash-stories");
+  newsPromise.then((newsRes) => {
+    if (!storiesEl.isConnected) return;
+    const stories = (newsRes?.stories || []).slice(0, 6);
+    if (!stories.length) {
+      storiesEl.innerHTML = `<div class="card empty-card"><p>${navigator.onLine ? "No stories yet." : "You're offline."} Open News to fetch the latest reporting.</p></div>`;
+      return;
+    }
+    storiesEl.innerHTML = `<div class="story-rail">
+      ${stories
+        .map(
+          (s) => `
+        <article class="story-card dash-story-card" data-id="${s.id}" tabindex="0">
+          ${s.image_url ? `<img class="story-img" src="${escapeHtml(s.image_url)}" alt="" loading="lazy" onerror="this.remove()" />` : ""}
+          <div class="story-body">
+            <div class="story-meta"><span class="badge badge-accent">${escapeHtml(s.category)}</span><span>${s.source_count} source${s.source_count === 1 ? "" : "s"}</span></div>
+            <h3>${escapeHtml(s.title)}</h3>
+            <p>${escapeHtml((s.summary || "").slice(0, 120))}${(s.summary || "").length > 120 ? "…" : ""}</p>
+            <button class="btn btn-ghost btn-sm dash-dd-story" data-id="${s.id}" data-title="${escapeHtml(s.title)}">❖ Deep dive</button>
+          </div>
+        </article>`
+        )
+        .join("")}
+    </div>`;
 
-  container.querySelectorAll(".dash-dd-story").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      navigate("deep-dive", { clusterId: Number(btn.dataset.id), title: btn.dataset.title });
+    storiesEl.querySelectorAll(".dash-story-card").forEach((el) => {
+      const open = () => navigate("story", { clusterId: Number(el.dataset.id) });
+      el.addEventListener("click", (e) => {
+        if (e.target.closest(".dash-dd-story")) return;
+        open();
+      });
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && e.target === el) open();
+      });
+    });
+    storiesEl.querySelectorAll(".dash-dd-story").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        navigate("deep-dive", { clusterId: Number(btn.dataset.id), title: btn.dataset.title });
+      });
     });
   });
 }
@@ -1871,10 +1875,18 @@ async function initApp() {
   document.getElementById("gen-banner-dismiss-btn")?.addEventListener("click", () => generationManager.dismiss());
 
   try {
+    // Fetch the account and preferences together instead of one after the other.
+    const prefsPromise = navigator.onLine ? apiRequest("/api/preferences").catch(() => null) : Promise.resolve(null);
     const meRes = await apiRequest("/api/auth/me");
     if (meRes.token) setAuthToken(meRes.token);
     appState.user = meRes.user;
-    await loadPreferences();
+    const prefsRes = await prefsPromise;
+    if (prefsRes) {
+      appState.preferences = prefsRes.preferences;
+      appState.options = prefsRes.options;
+    } else {
+      await loadPreferences();
+    }
     generationManager.resumeIfPending();
     if (!appState.user.onboarding_completed) {
       await navigate("onboarding");

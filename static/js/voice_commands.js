@@ -80,15 +80,19 @@ export function executePlaybackCommand(cmd, player) {
 
 /* ==================== Robust voice capture ====================
  * 1. Browser speech recognition (Chrome / Edge / Safari) with live interim text.
- * 2. If it aborts before hearing anything, errors with "network" / "service-not-allowed",
- *    or doesn't exist (Firefox, Brave, in-app browsers), fall back to recording the mic
- *    with MediaRecorder and transcribing on the server (/api/assistant/transcribe).
- * Only one capture runs at a time across the whole app.
+ * 2. Browsers allow ONE recognizer at a time. Before starting we stop text-to-speech and abort
+ *    every other recognizer (e.g. the "Hey Cue" wake listener), and wait until they have
+ *    actually ended. Starting too early is what makes Chrome fire "aborted".
+ * 3. If a session still gets aborted we retry once, then fall back to recording the mic and
+ *    transcribing on the server (/api/assistant/transcribe). "aborted" is never shown raw.
  */
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-const FALLBACK_ERRORS = new Set(["network", "service-not-allowed", "language-not-supported", "aborted"]);
+const FALLBACK_ERRORS = new Set(["network", "service-not-allowed", "language-not-supported"]);
+const liveRecognizers = new Set();
 let preferRecorder = false;
 let activeCapture = null;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function isVoiceInputSupported() {
   return Boolean(SpeechRec) || canRecordAudio();
@@ -96,6 +100,37 @@ export function isVoiceInputSupported() {
 
 function canRecordAudio() {
   return Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+}
+
+/** Register any SpeechRecognition (including wake-word listeners) so captures can wait for it to release the mic. */
+export function trackRecognizer(rec) {
+  liveRecognizers.add(rec);
+  const done = () => liveRecognizers.delete(rec);
+  rec.addEventListener("end", done);
+  rec.addEventListener("error", (e) => {
+    // Some browsers skip "end" after a start failure.
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") done();
+  });
+  return rec;
+}
+
+/** Stop speech output and other recognizers, and wait until the mic is genuinely free. */
+async function releaseMic(except) {
+  let busy = false;
+  const synth = window.speechSynthesis;
+  if (synth && (synth.speaking || synth.pending)) {
+    synth.cancel();
+    busy = true;
+  }
+  for (const rec of liveRecognizers) {
+    if (rec === except) continue;
+    busy = true;
+    try { rec.abort(); } catch (_) { liveRecognizers.delete(rec); }
+  }
+  const t0 = Date.now();
+  while ([...liveRecognizers].some((r) => r !== except) && Date.now() - t0 < 1500) await sleep(40);
+  for (const rec of [...liveRecognizers]) if (rec !== except) liveRecognizers.delete(rec);
+  if (busy) await sleep(250); // let the audio device settle before reopening it
 }
 
 export function stopActiveVoiceCapture() {
@@ -115,42 +150,67 @@ function micErrorMessage(code) {
     case "NotFoundError":
       return "No microphone found. Plug one in or type your request.";
     case "NotReadableError":
-      return "Your microphone is busy in another app. Close it there and try again.";
+      return "Your microphone is busy in another app or tab. Close it there and try again.";
     case "no-speech":
       return "I didn't catch anything. Tap the mic and speak a little closer.";
+    case "aborted":
+      return "The mic got interrupted. Tap the mic and try again.";
     default:
       return `Voice input failed (${code}). Try again or type your request.`;
   }
 }
 
 /**
- * Start listening. Returns a controller { stop(), cancel() } or null.
+ * Start listening. Returns a controller { stop(), cancel() } right away, or null if unsupported.
  * stop()   - finish now and use what was heard
  * cancel() - throw it away, no callbacks
  */
 export function startVoiceRecognition({ onResult, onStatus, onError, onInterim } = {}) {
   stopActiveVoiceCapture();
-
-  const callbacks = {
-    result: (t) => onResult?.(t),
-    status: (s) => onStatus?.(s),
-    error: (m) => onError?.(m),
-    interim: (t) => onInterim?.(t),
-  };
-
-  if (SpeechRec && !preferRecorder) {
-    activeCapture = startWebSpeech(callbacks, 0);
-  } else if (canRecordAudio()) {
-    activeCapture = startRecorder(callbacks);
-  } else {
-    callbacks.error("Voice input isn't available in this browser. Type your request instead.");
+  if (!SpeechRec && !canRecordAudio()) {
+    onError?.("Voice input isn't available in this browser. Type your request instead.");
     return null;
   }
-  return activeCapture;
+
+  let cancelled = false;
+  let stopRequested = false;
+  let inner = null;
+  const guard = (fn) => (...args) => !cancelled && fn?.(...args);
+  const cb = {
+    result: guard(onResult),
+    status: guard(onStatus),
+    error: guard(onError),
+    interim: guard(onInterim),
+  };
+
+  const outer = {
+    stop() {
+      stopRequested = true;
+      inner?.stop();
+    },
+    cancel() {
+      cancelled = true;
+      inner?.cancel();
+    },
+  };
+  activeCapture = outer;
+
+  (async () => {
+    await releaseMic();
+    if (cancelled) return;
+    inner = SpeechRec && !preferRecorder ? startWebSpeech(cb, 0) : startRecorder(cb);
+    if (!inner) {
+      if (activeCapture === outer) activeCapture = null;
+      return;
+    }
+    if (stopRequested) inner.stop();
+  })();
+
+  return outer;
 }
 
 function startWebSpeech(cb, attempt) {
-  const recognition = new SpeechRec();
+  const recognition = trackRecognizer(new SpeechRec());
   recognition.lang = navigator.language?.startsWith("en") ? navigator.language : "en-US";
   recognition.continuous = false;
   recognition.interimResults = true;
@@ -158,32 +218,34 @@ function startWebSpeech(cb, attempt) {
 
   let cancelled = false;
   let finished = false;
-  let heardAudio = false;
+  let stopRequested = false;
   let finalText = "";
   let interimText = "";
   let handoff = null; // a replacement capture (retry or recorder fallback)
-  const startedAt = Date.now();
 
   const controller = {
     kind: "speech",
     stop() {
+      stopRequested = true;
       if (handoff) return handoff.stop();
       try { recognition.stop(); } catch (_) {}
     },
     cancel() {
-      if (handoff) return handoff.cancel();
       cancelled = true;
+      if (handoff) return handoff.cancel();
       try { recognition.abort(); } catch (_) {}
     },
   };
 
-  const hand = (next) => {
-    handoff = next;
-    if (activeCapture === controller) activeCapture = next;
+  const replaceWith = async (factory) => {
+    finished = true;
+    await releaseMic(recognition);
+    if (cancelled) return;
+    handoff = factory();
+    if (handoff && stopRequested) handoff.stop();
   };
 
   recognition.onstart = () => cb.status("listening");
-  recognition.onaudiostart = () => { heardAudio = true; };
   recognition.onresult = (event) => {
     interimText = "";
     for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -196,22 +258,22 @@ function startWebSpeech(cb, attempt) {
   recognition.onerror = (event) => {
     if (cancelled) return;
     const code = event.error;
-    const quickFail = !heardAudio || Date.now() - startedAt < 1200;
+    const heard = (finalText || interimText).trim();
 
-    if (code === "aborted" && quickFail && attempt === 0) {
-      // Chrome sometimes aborts a fresh session while the previous one is still tearing down.
-      finished = true;
-      setTimeout(() => !cancelled && hand(startWebSpeech(cb, 1)), 300);
-      return;
-    }
-    if (FALLBACK_ERRORS.has(code) && canRecordAudio() && (code !== "aborted" || quickFail)) {
+    if (code === "aborted") {
+      if (heard) return; // onend delivers what we have
+      if (attempt === 0) return void replaceWith(() => startWebSpeech(cb, 1));
+      if (canRecordAudio()) {
+        preferRecorder = true;
+        return void replaceWith(() => startRecorder(cb));
+      }
+    } else if (FALLBACK_ERRORS.has(code) && canRecordAudio()) {
       // Browser speech service unavailable here: record + transcribe on the server instead.
-      finished = true;
       preferRecorder = true;
-      hand(startRecorder(cb));
+      return void replaceWith(() => startRecorder(cb));
+    } else if (code === "no-speech" && heard) {
       return;
     }
-    if (code === "aborted" && (finalText || interimText)) return; // onend will deliver it
     finished = true;
     cb.status("idle");
     cb.error(micErrorMessage(code));
@@ -219,7 +281,6 @@ function startWebSpeech(cb, attempt) {
   recognition.onend = () => {
     if (cancelled || finished) return;
     finished = true;
-    if (activeCapture === controller) activeCapture = null;
     cb.status("idle");
     const text = (finalText || interimText).trim();
     if (text) cb.result(text);
@@ -229,6 +290,11 @@ function startWebSpeech(cb, attempt) {
   try {
     recognition.start();
   } catch (err) {
+    liveRecognizers.delete(recognition);
+    if (attempt === 0) {
+      void replaceWith(() => startWebSpeech(cb, 1));
+      return controller;
+    }
     if (canRecordAudio()) {
       preferRecorder = true;
       return startRecorder(cb);

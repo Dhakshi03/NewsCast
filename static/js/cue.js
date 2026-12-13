@@ -8,6 +8,7 @@ import {
   isVoiceInputSupported,
   parsePlaybackCommandLocally,
   startVoiceRecognition,
+  trackRecognizer,
 } from "./voice_commands.js";
 
 const SUGGESTIONS = [
@@ -87,6 +88,8 @@ class CueAgent {
         if (isVoiceInputSupported()) this.listen();
       } else if (this.state === "listening") {
         this.capture?.stop();
+      } else if (this.state === "speaking") {
+        this.listen();
       } else {
         this.hide();
       }
@@ -145,13 +148,14 @@ class CueAgent {
     this.root?.classList.remove("is-open");
     this.panel?.setAttribute("aria-hidden", "true");
     this.orb?.setAttribute("aria-expanded", "false");
-    if (this.state === "listening" || this.state === "transcribing") {
-      this.capture?.cancel();
+    if (this.capture) {
+      this.capture.cancel();
       this.capture = null;
+      this.live?.classList.add("hidden");
       this.restoreVolume();
       this.setState("idle");
     }
-    window.speechSynthesis?.cancel();
+    this.silenceSpeech();
     this.ensureWake();
   }
 
@@ -173,44 +177,53 @@ class CueAgent {
 
   /* ---------- Voice ---------- */
   listen() {
-    if (this.state === "thinking") return;
-    window.speechSynthesis?.cancel();
+    if (this.state === "thinking" || this.state === "transcribing") return;
+    this.silenceSpeech();
     this.stopWake();
     this.duckVolume();
     this.lastInputWasVoice = true;
     this.live.textContent = "";
     this.live.classList.remove("hidden");
-    // Give the wake-word recognizer a moment to release the mic.
-    setTimeout(() => {
-      this.capture = startVoiceRecognition({
-        onStatus: (s) => {
-          if (s === "listening") this.setState("listening");
-          else if (s === "transcribing") this.setState("transcribing");
-          else if (this.state === "listening" || this.state === "transcribing") this.setState("idle");
-        },
-        onInterim: (t) => {
-          this.live.textContent = t;
-        },
-        onResult: (t) => {
-          this.capture = null;
-          this.live.classList.add("hidden");
-          this.restoreVolume();
-          this.handle(t);
-        },
-        onError: (msg) => {
-          this.capture = null;
-          this.live.classList.add("hidden");
-          this.restoreVolume();
-          this.setState("idle");
-          this.push({ role: "cue", text: msg, kind: "error" });
-          this.ensureWake();
-        },
-      });
-      if (!this.capture) {
+    // startVoiceRecognition waits for speech output / the wake listener to release the mic.
+    const capture = startVoiceRecognition({
+      onStatus: (s) => {
+        if (s === "listening") this.setState("listening");
+        else if (s === "transcribing") this.setState("transcribing");
+        else if (this.state === "listening" || this.state === "transcribing") this.setState("idle");
+      },
+      onInterim: (t) => {
+        this.live.textContent = t;
+      },
+      onResult: (t) => {
+        if (this.capture === capture) this.capture = null;
         this.live.classList.add("hidden");
         this.restoreVolume();
-      }
-    }, this.wakeRec ? 250 : 0);
+        this.handle(t);
+      },
+      onError: (msg) => {
+        if (this.capture === capture) this.capture = null;
+        this.live.classList.add("hidden");
+        this.restoreVolume();
+        this.setState("idle");
+        this.push({ role: "cue", text: msg, kind: "error" });
+        this.ensureWake();
+      },
+    });
+    this.capture = capture;
+    if (!capture) {
+      this.live.classList.add("hidden");
+      this.restoreVolume();
+    }
+  }
+
+  /** Stop any reply being read aloud without letting its end-callback restart listeners. */
+  silenceSpeech() {
+    if (this.currentUtter) {
+      this.currentUtter.onend = this.currentUtter.onerror = this.currentUtter.onstart = null;
+      this.currentUtter = null;
+      if (this.state === "speaking") this.setState("idle");
+    }
+    window.speechSynthesis?.cancel();
   }
 
   duckVolume() {
@@ -230,7 +243,7 @@ class CueAgent {
 
   speak(text) {
     if (!this.speakReplies || !window.speechSynthesis || !text) return;
-    window.speechSynthesis.cancel();
+    this.silenceSpeech();
     const utter = new SpeechSynthesisUtterance(text.replace(/[*_#`]/g, "").slice(0, 600));
     const voices = window.speechSynthesis.getVoices();
     utter.voice =
@@ -241,7 +254,9 @@ class CueAgent {
     const wasPlaying = player.getState().isPlaying;
     if (wasPlaying) this.duckVolume();
     utter.onstart = () => this.setState("speaking");
+    this.currentUtter = utter;
     utter.onend = utter.onerror = () => {
+      if (this.currentUtter === utter) this.currentUtter = null;
       this.restoreVolume();
       if (this.state === "speaking") this.setState("idle");
       this.ensureWake();
@@ -265,9 +280,9 @@ class CueAgent {
   ensureWake() {
     if (!this.wakeEnabled || !SpeechRec || this.wakeRec || document.hidden) return;
     if (this.root?.classList.contains("hidden")) return;
-    if (this.state === "listening" || this.state === "transcribing" || this.state === "speaking") return;
+    if (this.capture || this.state === "listening" || this.state === "transcribing" || this.state === "speaking") return;
 
-    const rec = new SpeechRec();
+    const rec = trackRecognizer(new SpeechRec());
     rec.lang = "en-US";
     rec.continuous = true;
     rec.interimResults = true;
@@ -385,7 +400,8 @@ class CueAgent {
         const action = m.actionLabel
           ? `<button type="button" class="cue-action" data-act="${escapeHtml(m.actionId || "")}">${escapeHtml(m.actionLabel)}</button>`
           : "";
-        return `<div class="cue-msg cue ${m.kind === "error" ? "is-error" : ""}">${escapeHtml(m.text).replace(/\n/g, "<br/>")}${sources}${action}</div>`;
+        const meta = m.meta ? `<div class="cue-meta">${escapeHtml(m.meta)}</div>` : "";
+        return `<div class="cue-msg cue ${m.kind === "error" ? "is-error" : ""}">${escapeHtml(m.text).replace(/\n/g, "<br/>")}${meta}${sources}${action}</div>`;
       })
       .join("");
     const typing = this.state === "thinking" ? `<div class="cue-msg cue typing"><i></i><i></i><i></i></div>` : "";
@@ -409,7 +425,8 @@ class CueAgent {
 
     // Instant local playback commands when something is loaded.
     const stripped = text.replace(WAKE_RE, "").trim() || text;
-    const local = parsePlaybackCommandLocally(stripped);
+    const isShortCommand = stripped.split(/\s+/).length <= 6 && !/[?]|\b(can|could|would|if|after|when|don'?t)\b/i.test(stripped);
+    const local = isShortCommand ? parsePlaybackCommandLocally(stripped) : null;
     const pState = player.getState();
     if (local && pState.podcast) {
       executePlaybackCommand(local, player);
@@ -431,6 +448,11 @@ class CueAgent {
         method: "POST",
         body: JSON.stringify({
           query: text,
+          today: new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" }),
+          history: this.messages
+            .slice(0, -1)
+            .slice(-8)
+            .map((m) => ({ role: m.role, text: m.text })),
           route: this.hooks.getRoute(),
           is_playing: pState.isPlaying,
           // Only ground answers in the episode when the user is actually listening to it.
@@ -457,6 +479,7 @@ class CueAgent {
           const started = h.startBriefing(res.params || {});
           const actionId = `a${++this.actionSeq}`;
           this.reply(res.reply || "Generating your briefing.", {
+            meta: res.summary,
             actionLabel: "Watch progress",
             actionId,
           });
@@ -500,8 +523,8 @@ class CueAgent {
     }
   }
 
-  reply(text, { sources, kind, silent, actionLabel, actionId } = {}) {
-    this.push({ role: "cue", text, sources, kind, actionLabel, actionId });
+  reply(text, { sources, kind, silent, actionLabel, actionId, meta } = {}) {
+    this.push({ role: "cue", text, sources, kind, actionLabel, actionId, meta });
     if (this.lastInputWasVoice && !silent) this.speak(text);
     else this.ensureWake();
   }

@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from flask import Flask, jsonify, render_template, send_from_directory
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
 from config import Config
 from backend.extensions import db
@@ -66,6 +66,21 @@ def create_app(test_config: dict | None = None) -> Flask:
     @app.route("/manifest.json")
     def manifest():
         return send_from_directory(app.static_folder, "manifest.json", mimetype="application/manifest+json")
+
+    @app.after_request
+    def edge_cache_headers(resp):
+        # The app shell (HTML/JS/CSS) is the same for everyone. Let Vercel's CDN serve it from the edge
+        # (s-maxage) instead of waking the Python function for each of ~15 files. Browsers still
+        # revalidate every load, and every deploy starts with a fresh CDN cache, so updates show at once.
+        path = request.path
+        if (
+            request.method == "GET"
+            and resp.status_code == 200
+            and not path.startswith("/api/")
+            and path != "/sw.js"
+        ):
+            resp.headers["Cache-Control"] = "public, max-age=0, must-revalidate, s-maxage=86400, stale-while-revalidate=60"
+        return resp
 
     @app.route("/", defaults={"path": ""})
     @app.route("/<path:path>")

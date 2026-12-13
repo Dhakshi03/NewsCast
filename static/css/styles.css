@@ -1964,3 +1964,23 @@ a:hover {
 
 .view-loading span:nth-child(2) { animation-delay: 0.15s; background: #8fa2ff; }
 .view-loading span:nth-child(3) { animation-delay: 0.3s; background: var(--accent-2); }
+
+.cue-meta {
+  display: inline-block;
+  margin-top: 0.5rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: #C9CCFF;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+/* Placeholder story cards while news loads */
+.story-card.skeleton { cursor: default; pointer-events: none; }
+.story-card.skeleton .story-img { background: linear-gradient(90deg, #1a1f2b, #222838, #1a1f2b); background-size: 200% 100%; animation: shimmer 1.2s infinite; }
+.story-card.skeleton i { display: block; height: 10px; border-radius: 6px; margin-bottom: 0.6rem; background: #222838; }
+.story-card.skeleton i:nth-child(1) { width: 40%; }
+.story-card.skeleton i:nth-child(2) { width: 90%; height: 14px; }
+.story-card.skeleton i:nth-child(3) { width: 70%; }
+@keyframes shimmer { to { background-position: -200% 0; } }

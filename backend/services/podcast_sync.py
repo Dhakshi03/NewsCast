@@ -305,7 +305,12 @@ def start_daily_podcast_job(
 
     podcast = Podcast(
         user_id=user_id,
-        title=f"Newscast Daily Briefing — {datetime.now(timezone.utc).strftime('%B %d, %Y')}",
+        title=(
+            f"{' & '.join(topics[:2])}{' +' + str(len(topics) - 2) if len(topics) > 2 else ''} Briefing — "
+            if topics
+            else "Newscast Daily Briefing — "
+        )
+        + datetime.now(timezone.utc).strftime("%B %d, %Y"),
         description=f"Generating {dur}-minute personalised briefing...",
         podcast_type="daily",
         status="pending",

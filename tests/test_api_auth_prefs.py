@@ -67,3 +67,33 @@ def test_preferences_update(auth_client):
     assert u_data["preferences"]["preferred_voice"] == "en-IN-NeerjaNeural"
     assert u_data["user"]["onboarding_completed"] is True
 
+
+
+def test_token_survives_a_fresh_serverless_database(app, client):
+    """A signed token must find (or rebuild) its own user, never a different user with the same id."""
+    from backend.auth import generate_auth_token
+
+    with app.app_context():
+        token = generate_auth_token(1, "first@newscast.test", "First Person")
+
+    # Simulate another instance whose database already has a *different* user with id 1.
+    other = app.test_client()
+    resp = other.post(
+        "/api/auth/register",
+        json={"name": "Someone Else", "email": "else@newscast.test", "password": "password123"},
+    )
+    assert resp.status_code == 201
+
+    fresh = app.test_client()
+    me = fresh.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert me.status_code == 200
+    assert me.get_json()["user"]["email"] == "first@newscast.test"
+
+
+def test_token_without_matching_row_is_rehydrated(app, client):
+    from backend.auth import generate_auth_token
+
+    with app.app_context():
+        token = generate_auth_token(999, "ghost@newscast.test", "Ghost")
+    resp = client.get("/api/preferences", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 200
