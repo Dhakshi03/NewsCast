@@ -1,4 +1,5 @@
 import pytest
+from sqlalchemy import event
 from app import create_app
 from backend.extensions import db
 
@@ -16,6 +17,12 @@ def app(tmp_path):
         }
     )
     with application.app_context():
+        # Enforce foreign keys like Postgres does in production (SQLite ignores them by default).
+        @event.listens_for(db.engine, "connect")
+        def _fk_on(dbapi_conn, _):
+            dbapi_conn.execute("PRAGMA foreign_keys=ON")
+
+        db.engine.dispose()
         db.create_all()
     yield application
 

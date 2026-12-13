@@ -14,7 +14,7 @@ from backend.preferences import get_or_create_preference, serialize_preferences
 from backend.services.audio_store import store_episode_audio
 from backend.services.news_collector import collect_news_for_preferences, collect_news_for_query
 from backend.services.news_intelligence import cluster_and_rank_articles, serialize_cluster
-from backend.services.podcast_script import generate_daily_podcast_script
+from backend.services.podcast_script import episode_name, generate_daily_podcast_script, placeholder_name
 from backend.services.tts_service import synthesize_podcast_segments
 
 
@@ -94,8 +94,9 @@ def serialize_podcast(podcast: Podcast, include_details: bool = False) -> dict:
 
 
 def _persist_segments_and_sentences(podcast: Podcast, timed_segments: list[dict], timed_sentences: list[dict]):
-    PodcastSegment.query.filter_by(podcast_id=podcast.id).delete()
+    # Sentences point at segments, so they must go first (Postgres enforces this).
     TranscriptSentence.query.filter_by(podcast_id=podcast.id).delete()
+    PodcastSegment.query.filter_by(podcast_id=podcast.id).delete()
     db.session.flush()
 
     seg_id_by_idx = {}
@@ -135,6 +136,24 @@ def _persist_segments_and_sentences(podcast: Podcast, timed_segments: list[dict]
         db.session.add(row)
 
     podcast.script_text = "\n\n".join(full_script_parts)
+
+
+def refresh_episode_names(podcasts: list[Podcast]) -> None:
+    """Give older episodes (named 'Newscast Daily Briefing — …' etc.) a name from what they cover."""
+    changed = False
+    for p in podcasts:
+        if p.podcast_type != "daily" or p.status != "completed" or " · " in (p.title or ""):
+            continue
+        segs = PodcastSegment.query.filter_by(podcast_id=p.id).order_by(PodcastSegment.segment_index).all()
+        if not segs:
+            continue
+        p.title = episode_name(
+            [{"segment_type": s.segment_type, "category": s.category, "published_at": s.published_at} for s in segs],
+            fallback_day=p.created_at.date() if p.created_at else None,
+        )[:290]
+        changed = True
+    if changed:
+        db.session.commit()
 
 
 def rebuild_episode_audio(podcast: Podcast) -> bool:
@@ -367,14 +386,7 @@ def start_daily_podcast_job(
 
     podcast = Podcast(
         user_id=user_id,
-        title=(
-            f"{focus[:120]} — "
-            if focus
-            else f"{' & '.join(topics[:2])}{' +' + str(len(topics) - 2) if len(topics) > 2 else ''} Briefing — "
-            if topics
-            else "Newscast Daily Briefing — "
-        )
-        + datetime.now(timezone.utc).strftime("%B %d, %Y"),
+        title=placeholder_name(topics, focus),
         description=f"Generating {dur}-minute personalised briefing...",
         podcast_type="daily",
         status="pending",

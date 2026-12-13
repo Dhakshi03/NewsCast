@@ -1,7 +1,7 @@
 from flask import Blueprint, jsonify, request
 from backend.auth import get_current_user, login_required
 from backend.extensions import db
-from backend.models import DeepDiveSession
+from backend.models import AssistantConversation, DeepDiveSession
 from backend.services.deep_dive_service import (
     ask_deep_dive_followup,
     create_deep_dive_session,
@@ -161,6 +161,8 @@ def delete_deep_dive(session_id: int):
     if not session_obj or session_obj.user_id != user.id:
         return jsonify({"error": "Deep dive not found"}), 404
 
+    # Chats about this deep dive keep their messages but lose the link (Postgres enforces it).
+    AssistantConversation.query.filter_by(deep_dive_id=session_obj.id).update({"deep_dive_id": None})
     db.session.delete(session_obj)
     db.session.commit()
     return jsonify({"deleted": True, "id": session_id})

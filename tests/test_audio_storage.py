@@ -54,7 +54,7 @@ def test_long_audio_is_served_in_pieces_under_the_size_limit(app, auth_client):
 
 
 def test_lost_audio_is_rebuilt_from_the_saved_script(app, auth_client, monkeypatch):
-    from backend.models import PodcastSegment
+    from backend.models import PodcastSegment, TranscriptSentence
 
     def fake_tts(segments, voice, out_path, on_progress=None):
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +68,10 @@ def test_lost_audio_is_rebuilt_from_the_saved_script(app, auth_client, monkeypat
         pod = Podcast(user_id=user.id, title="Old", status="completed", audio_filename="podcast_old.mp3")
         db.session.add(pod)
         db.session.flush()
-        db.session.add(PodcastSegment(podcast_id=pod.id, segment_index=0, headline="Intro", script_text="Hello there."))
+        seg = PodcastSegment(podcast_id=pod.id, segment_index=0, headline="Intro", script_text="Hello there.")
+        db.session.add(seg)
+        db.session.flush()
+        db.session.add(TranscriptSentence(podcast_id=pod.id, segment_id=seg.id, sentence_index=0, text="Hello there.", start_time=0, end_time=1))
         db.session.commit()
         pid = pod.id
 

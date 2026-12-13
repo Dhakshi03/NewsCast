@@ -1,6 +1,7 @@
 import re
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from typing import Optional
 from backend.services.llm_client import get_llm_client
 
 
@@ -101,7 +102,7 @@ def generate_daily_podcast_script(clusters: list[dict], preferences: dict, durat
                 )
             if any(s["script_text"] for s in enriched_segments):
                 return {
-                    "title": _episode_title(ai_result.get("title"), selected),
+                    "title": episode_name(enriched_segments, preferences.get("focus")),
                     "description": ai_result.get("description") or f"Personalised {duration_minutes}-minute briefing covering {', '.join(topics[:3])}.",
                     "segments": [s for s in enriched_segments if s["script_text"]],
                 }
@@ -210,7 +211,7 @@ def generate_daily_podcast_script(clusters: list[dict], preferences: dict, durat
     )
 
     return {
-        "title": _episode_title(None, selected),
+        "title": episode_name(segments, preferences.get("focus")),
         "description": f"Focused {duration_minutes}-minute episode on {preferences.get('focus')}." if preferences.get("focus") else f"Personalised {duration_minutes}-minute news briefing covering {', '.join(topics[:4])}.",
         "segments": segments,
     }
@@ -223,6 +224,96 @@ def _shorten_headline(headline: str, limit: int = 60) -> str:
         return h
     cut = h[:limit].rsplit(" ", 1)[0].rstrip(",;:")
     return cut + "…"
+
+
+SHORT_TOPIC_NAMES = {
+    "Artificial Intelligence": "AI",
+    "Technology": "Tech",
+    "Business and Finance": "Business",
+    "World Affairs": "World",
+    "India News": "India",
+}
+STANDARD_TOPICS = {
+    "Technology", "Artificial Intelligence", "Cybersecurity", "Science", "Business and Finance",
+    "Politics", "World Affairs", "India News", "Sports", "Entertainment", "Health",
+    "Environment", "Startups",
+}
+NON_TOPIC_CATEGORIES = {"briefing", "analysis", "news", ""}
+
+
+def _parse_story_date(value) -> Optional[date]:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")[:25]).date()
+    except ValueError:
+        pass
+    for fmt in ("%B %d, %Y", "%a, %d %b %Y %H:%M:%S %Z", "%a, %d %b %Y %H:%M:%S %z", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def format_date_span(days: list[date]) -> str:
+    """'Dec 13', 'Dec 11–13' or 'Nov 30 – Dec 2'."""
+    first, last = min(days), max(days)
+    if first == last:
+        return f"{first:%b} {first.day}"
+    if (first.year, first.month) == (last.year, last.month):
+        return f"{first:%b} {first.day}–{last.day}"
+    return f"{first:%b} {first.day} – {last:%b} {last.day}"
+
+
+def _topic_label(topics: list[str]) -> str:
+    names = [SHORT_TOPIC_NAMES.get(t, t) for t in topics]
+    if len(names) == 1:
+        return f"{names[0]} Brief"
+    if len(names) == 2:
+        return f"{names[0]} & {names[1]} Brief"
+    return "News Brief"
+
+
+def _focus_label(focus: str) -> str:
+    words = re.sub(r"\s+", " ", focus).strip().strip(".?!")
+    small = {"a", "an", "the", "of", "on", "in", "and", "or", "for", "to", "at", "by", "with"}
+    titled = " ".join(
+        w if (w.isupper() and len(w) > 1) else (w.lower() if i and w.lower() in small else w[:1].upper() + w[1:])
+        for i, w in enumerate(words.split(" "))
+    )
+    return _shorten_headline(titled) or titled[:60]
+
+
+def episode_name(segments: list[dict], focus: Optional[str] = None, fallback_day: Optional[date] = None) -> str:
+    """Name an episode by what it covers:
+    one story focus  -> 'Passport Data Leak · Dec 11–13'
+    1–2 topics       -> 'Sports Brief · Dec 13' / 'Tech & World Brief · Dec 13'
+    3 or more topics -> 'News Brief · Dec 12–13'
+    """
+    stories = [s for s in segments if (s.get("segment_type") or "story") == "story"]
+    days = [d for d in (_parse_story_date(s.get("published_at")) for s in stories) if d]
+    span = format_date_span(days) if days else format_date_span([fallback_day or date.today()])
+
+    topics: list[str] = []
+    for s in stories:
+        cat = (s.get("category") or "").strip()
+        if cat.lower() not in NON_TOPIC_CATEGORIES and cat not in topics:
+            topics.append(cat)
+    if not focus and topics and not any(t in STANDARD_TOPICS for t in topics) and len(topics) == 1:
+        focus = topics[0]  # focused episodes file their stories under the request itself
+    if focus:
+        return f"{_focus_label(focus)} · {span}"
+    return f"{_topic_label(topics)} · {span}" if topics else f"News Brief · {span}"
+
+
+def placeholder_name(topics: list[str], focus: Optional[str] = None) -> str:
+    """Name shown while an episode is still being made (from what was asked for)."""
+    span = format_date_span([date.today()])
+    if focus:
+        return f"{_focus_label(focus)} · {span}"
+    return f"{_topic_label(list(topics or []))} · {span}" if topics and len(topics) <= 2 else f"News Brief · {span}"
 
 
 def _episode_title(ai_title, clusters: list[dict]) -> str:

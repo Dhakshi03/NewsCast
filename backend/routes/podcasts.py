@@ -6,7 +6,7 @@ from backend.extensions import db
 from backend.models import ListeningHistory, Podcast
 from backend.preferences import AVAILABLE_VOICES
 from backend.services.audio_store import episode_audio_path
-from backend.services.podcast_sync import rebuild_episode_audio, serialize_podcast, start_daily_podcast_job
+from backend.services.podcast_sync import rebuild_episode_audio, refresh_episode_names, serialize_podcast, start_daily_podcast_job
 from backend.services.tts_service import synthesize_preview_clip
 
 podcasts_bp = Blueprint("podcasts", __name__, url_prefix="/api")
@@ -91,6 +91,11 @@ def list_podcasts():
         .limit(40)
         .all()
     )
+    try:
+        refresh_episode_names(podcasts)
+    except Exception as exc:  # noqa: BLE001 - names are cosmetic; never break the list
+        db.session.rollback()
+        print(f"[names] could not rename older episodes: {type(exc).__name__}")
     history_rows = ListeningHistory.query.filter_by(user_id=user.id).all()
     history_map = {h.podcast_id: h for h in history_rows}
 

@@ -121,3 +121,39 @@ def test_generated_episode_audio_is_saved_to_the_database(app, auth_client, monk
     with app.app_context():
         rows = PodcastAudio.query.all()
         assert rows and rows[0].size_bytes > 0
+
+
+def test_episode_names_follow_topic_count():
+    from backend.services.podcast_script import episode_name
+
+    def story(cat, day):
+        return {"segment_type": "story", "category": cat, "published_at": day}
+
+    intro = {"segment_type": "intro", "category": "Briefing", "published_at": "December 13, 2026"}
+    assert episode_name([intro, story("Sports", "2026-12-13T06:00:00")]) == "Sports Brief · Dec 13"
+    assert (
+        episode_name([story("Technology", "2026-12-13T06:00"), story("World Affairs", "2026-12-12T02:00")])
+        == "Tech & World Brief · Dec 12–13"
+    )
+    assert (
+        episode_name([story("Sports", "2026-11-30"), story("Health", "2026-12-01"), story("Science", "2026-12-01")])
+        == "News Brief · Nov 30 – Dec 1"
+    )
+    assert episode_name([story("passport data leak", "2026-12-11T10:00")]) == "Passport Data Leak · Dec 11"
+
+
+def test_older_episodes_get_renamed_in_the_list(app, auth_client):
+    from backend.extensions import db
+    from backend.models import Podcast, PodcastSegment, User
+
+    with app.app_context():
+        user = User.query.filter_by(email="listener@newscast.test").first()
+        pod = Podcast(user_id=user.id, title="Newscast Daily Briefing — December 13, 2026", status="completed", podcast_type="daily")
+        db.session.add(pod)
+        db.session.flush()
+        db.session.add(PodcastSegment(podcast_id=pod.id, segment_index=0, segment_type="story", headline="h",
+                                      category="Sports", published_at="2026-12-13T05:00:00"))
+        db.session.commit()
+
+    titles = [p["title"] for p in auth_client.get("/api/podcasts").get_json()["podcasts"]]
+    assert "Sports Brief · Dec 13" in titles
