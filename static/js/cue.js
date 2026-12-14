@@ -35,7 +35,9 @@ class CueAgent {
     this.capture = null;
     this.lastInputWasVoice = false;
     this.speakReplies = localStorage.getItem(LS_SPEAK) !== "0";
-    this.wakeEnabled = localStorage.getItem(LS_WAKE) === "1";
+    // Phones can't keep a web page listening for a wake word, so hands-free is a computer-only option.
+    this.wakeEnabled = !IS_PHONE && localStorage.getItem(LS_WAKE) === "1";
+    this.linkHandled = false;
     this.wakeRec = null;
     this.wakeRestartTimer = null;
     this.duckedVolume = null;
@@ -66,7 +68,7 @@ class CueAgent {
           <button id="cue-send" type="submit" class="cue-send" aria-label="Send">${icons.send(18)}</button>
         </form>
         <div class="cue-prefs">
-          <label class="cue-toggle"><input type="checkbox" id="cue-wake-toggle" ${this.wakeEnabled ? "checked" : ""} ${SpeechRec ? "" : "disabled"} /><span>Hands-free “Hey Cue”</span></label>
+          ${IS_PHONE ? "" : `<label class="cue-toggle"><input type="checkbox" id="cue-wake-toggle" ${this.wakeEnabled ? "checked" : ""} ${SpeechRec ? "" : "disabled"} /><span>Hands-free “Hey Cue”</span></label>`}
           <label class="cue-toggle"><input type="checkbox" id="cue-speak-toggle" ${this.speakReplies ? "checked" : ""} /><span>Speak replies</span></label>
         </div>
       </div>
@@ -115,7 +117,7 @@ class CueAgent {
         root.querySelector("#cue-form").requestSubmit();
       }
     });
-    root.querySelector("#cue-wake-toggle").addEventListener("change", (e) => this.setWake(e.target.checked));
+    root.querySelector("#cue-wake-toggle")?.addEventListener("change", (e) => this.setWake(e.target.checked));
     root.querySelector("#cue-speak-toggle").addEventListener("change", (e) => {
       this.speakReplies = e.target.checked;
       localStorage.setItem(LS_SPEAK, this.speakReplies ? "1" : "0");
@@ -153,7 +155,23 @@ class CueAgent {
       this.stopWake();
     } else {
       this.ensureWake();
+      this.startFromLink();
     }
+  }
+
+  /**
+   * Opened as .../?talk (e.g. from a Siri Shortcut: "Hey Siri, Newscast"): open Cue already listening.
+   * Tap the mic or send when done, as usual.
+   */
+  startFromLink() {
+    if (this.linkHandled) return;
+    this.linkHandled = true;
+    const url = new URL(location.href);
+    if (!url.searchParams.has("talk")) return;
+    url.searchParams.delete("talk");
+    history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    this.show();
+    if (isVoiceInputSupported()) this.listen(true);
   }
 
   show() {

@@ -855,7 +855,7 @@ async function renderDashboard(container) {
     <button id="dash-cue-hint" class="cue-hint-card" type="button">
       <span class="cue-hint-orb" aria-hidden="true"></span>
       <span class="cue-hint-text">
-        <strong>Try “Hey Cue, make a 10-minute podcast on AI and sports”</strong>
+        <strong>Try asking Cue: “Make a 10-minute podcast on AI and sports”</strong>
         <small>Cue can generate episodes, switch topics, make episodes about any story, control playback and answer any question.</small>
       </span>
       <span class="cue-hint-go">${icons.chevron(18)}</span>
