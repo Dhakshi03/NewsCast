@@ -83,3 +83,20 @@ def test_lost_audio_is_rebuilt_from_the_saved_script(app, auth_client, monkeypat
     assert auth_client.get(f"/api/podcasts/{pid}/audio").data == b"ID3REBUILT" * 100
     with app.app_context():
         assert db.session.get(PodcastAudio, pid).size_bytes == 1000
+
+
+def test_only_the_last_week_of_audio_is_kept(app, auth_client):
+    from datetime import datetime, timedelta, timezone
+
+    from backend.services.audio_store import trim_old_audio
+
+    old_id = _episode_with_audio(app, b"old-audio")
+    new_id = _episode_with_audio(app, b"new-audio")
+    with app.app_context():
+        db.session.get(PodcastAudio, old_id).created_at = datetime.now(timezone.utc) - timedelta(days=8)
+        db.session.commit()
+        assert trim_old_audio() == 1
+        db.session.commit()
+        assert db.session.get(PodcastAudio, old_id) is None
+        assert db.session.get(PodcastAudio, new_id) is not None
+        assert db.session.get(Podcast, old_id) is not None  # the episode itself stays

@@ -48,7 +48,7 @@ Newscast transforms daily multi-source news into personalised audio podcasts wit
 ### Google Sign-In Setup
 
 1. In Google Cloud Console, configure the OAuth consent screen and create an OAuth client ID with application type **Web application**.
-2. Add `http://localhost:5000` to **Authorized JavaScript origins** for local development and `https://newscast-flame.vercel.app` for production.
+2. Add `http://localhost:5000` to **Authorized JavaScript origins** for local development and `https://newscast-app.vercel.app` (and the older `https://newscast-flame.vercel.app`) for production.
 3. Set the resulting client ID as `GOOGLE_CLIENT_ID` in your local `.env` or the Vercel project's Production environment (and Preview if you use preview deployments). The client ID is public; this sign-in flow does not use a client secret.
 4. Restart the local app or redeploy Vercel. The Google button appears on the sign-in page only when this variable is configured.
 

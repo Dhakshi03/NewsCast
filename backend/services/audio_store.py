@@ -3,8 +3,12 @@
 The MP3 is written to a local cache directory (fast) and also stored in the database
 (durable, shared by every server instance). Reads use the local file when present and
 otherwise restore it from the database.
+
+Only the last AUDIO_KEEP_DAYS of audio are kept in the database. Older episodes keep their
+title, script and transcript, and their audio is made again from the script if played.
 """
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -12,6 +16,8 @@ from flask import current_app
 
 from backend.extensions import db
 from backend.models import Podcast, PodcastAudio
+
+AUDIO_KEEP_DAYS = 7
 
 
 def store_episode_audio(podcast: Podcast, path: Path) -> None:
@@ -28,8 +34,25 @@ def store_episode_audio(podcast: Podcast, path: Path) -> None:
             else:
                 row.data = data
                 row.size_bytes = len(data)
+                row.created_at = datetime.now(timezone.utc)  # restored audio counts as new
     except Exception as exc:  # noqa: BLE001
         print(f"[audio] could not store episode {podcast.id} audio in the database: {type(exc).__name__}")
+        return
+    trim_old_audio()
+
+
+def trim_old_audio(keep_days: int = AUDIO_KEEP_DAYS) -> int:
+    """Free database space: drop stored audio older than keep_days. Episodes themselves stay."""
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=keep_days)
+        with db.session.begin_nested():
+            removed = PodcastAudio.query.filter(PodcastAudio.created_at < cutoff).delete(synchronize_session=False)
+        if removed:
+            print(f"[audio] freed audio of {removed} episode(s) older than {keep_days} days")
+        return removed
+    except Exception as exc:  # noqa: BLE001
+        print(f"[audio] could not trim old audio: {type(exc).__name__}")
+        return 0
 
 
 def episode_audio_path(podcast: Podcast) -> Optional[Path]:
