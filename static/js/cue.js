@@ -10,6 +10,7 @@ import {
   startVoiceRecognition,
   trackRecognizer,
   noteSpeechOutput,
+  IS_PHONE,
 } from "./voice_commands.js";
 
 const SUGGESTIONS = [
@@ -84,17 +85,12 @@ class CueAgent {
     this.input = root.querySelector("#cue-input");
     this.statusEl = root.querySelector("#cue-status");
 
+    // The Cue button only opens/closes the chat. Talking is always the mic button:
+    // tap to start, tap again (or send) to finish. One button, one meaning.
     this.orb.addEventListener("click", () => {
-      if (!this.open) {
-        this.show();
-        if (isVoiceInputSupported()) this.listen();
-      } else if (this.state === "listening") {
-        this.capture?.stop();
-      } else if (this.state === "speaking") {
-        this.listen();
-      } else {
-        this.hide();
-      }
+      if (!this.open) this.show();
+      else if (this.capture) this.finishDictation();
+      else this.hide();
     });
     root.querySelector("#cue-close").addEventListener("click", () => this.hide());
     root.querySelector("#cue-mic").addEventListener("click", () => {
@@ -130,6 +126,12 @@ class CueAgent {
     });
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) this.stopWake();
+      else this.ensureWake();
+    });
+
+    player.subscribe((event) => {
+      if (event !== "playstate" || !IS_PHONE) return;
+      if (player.getState().isPlaying) this.stopWake();
       else this.ensureWake();
     });
 
@@ -233,11 +235,12 @@ class CueAgent {
       },
       onResult: (t, { byUser } = {}) => {
         if (this.capture === capture) this.capture = null;
-        this.endDictationUi();
+        this.endDictationUi({ resume: !byUser });
         if (byUser) {
           this.input.value = "";
           this.autosize();
-          this.handle(t);
+          // Resume the podcast only once the request is dealt with (it may have been "pause").
+          this.handle(t).finally(() => this.resumeAfterCue());
         } else {
           // Stopped on its own (time limit): keep the words in the box for the user to send or edit.
           this.input.value = t;
@@ -264,10 +267,10 @@ class CueAgent {
     this.capture.stop();
   }
 
-  endDictationUi() {
+  endDictationUi({ resume = true } = {}) {
     this.live.classList.add("hidden");
     this.input.classList.remove("is-dictating");
-    this.restoreVolume();
+    this.restoreVolume({ resume });
   }
 
   /** Stop any reply being read aloud without letting its end-callback restart listeners. */
@@ -283,17 +286,35 @@ class CueAgent {
 
   duckVolume() {
     const audio = player.audio;
+    if (audio && !audio.paused && IS_PHONE) {
+      // Phones can't play the podcast quietly under the mic (and the mic would hear it), and
+      // switching the mic on can make the phone reset the audio. Pause it and resume afterwards.
+      if (!this.pausedForCue) this.pausedForCue = { id: player.podcast?.id, at: performance.now() };
+      audio.pause();
+      return;
+    }
     if (audio && !audio.paused && this.duckedVolume === null) {
       this.duckedVolume = audio.volume;
       audio.volume = Math.min(audio.volume, 0.15);
     }
   }
 
-  restoreVolume() {
+  restoreVolume({ resume = true } = {}) {
     if (this.duckedVolume !== null && player.audio) {
       player.audio.volume = this.duckedVolume;
     }
     this.duckedVolume = null;
+    if (resume) this.resumeAfterCue();
+  }
+
+  /** Carry on with the podcast we paused for the mic or a spoken reply, unless the user paused it. */
+  resumeAfterCue() {
+    const paused = this.pausedForCue;
+    if (!paused || this.capture || this.currentUtter) return; // still busy; called again when done
+    this.pausedForCue = null;
+    if (!player.podcast || Number(player.podcast.id) !== Number(paused.id) || !player.audio.paused) return;
+    if ((player.userPausedAt || 0) > paused.at) return;
+    player.audio.play().catch(() => {});
   }
 
   speak(text) {
@@ -306,7 +327,7 @@ class CueAgent {
       voices.find((v) => v.lang?.startsWith("en")) ||
       null;
     utter.rate = 1.03;
-    const wasPlaying = player.getState().isPlaying;
+    const wasPlaying = player.getState().isPlaying || Boolean(this.pausedForCue);
     if (wasPlaying) this.duckVolume();
     utter.onstart = () => {
       noteSpeechOutput();
@@ -338,6 +359,9 @@ class CueAgent {
 
   ensureWake() {
     if (!this.wakeEnabled || !SpeechRec || this.wakeRec || document.hidden) return;
+    // On phones the always-on listener would hear the podcast itself, and each restart of it can
+    // interrupt playback. It takes a break while a podcast plays; tap the orb to talk meanwhile.
+    if (IS_PHONE && player.audio && !player.audio.paused) return;
     if (this.root?.classList.contains("hidden")) return;
     if (this.capture || this.state === "listening" || this.state === "transcribing" || this.state === "speaking") return;
 
@@ -500,7 +524,8 @@ class CueAgent {
 
     this.setState("thinking");
     this.renderFeed();
-    const inEpisode = Boolean(pState.podcast && (pState.isPlaying || this.hooks.getRoute() === "player"));
+    const listening = pState.isPlaying || Boolean(this.pausedForCue);
+    const inEpisode = Boolean(pState.podcast && (listening || this.hooks.getRoute() === "player"));
     let res;
     try {
       res = await apiRequest("/api/assistant/cue", {
@@ -514,7 +539,7 @@ class CueAgent {
             .map((m) => ({ role: m.role, text: m.text })),
           route: this.hooks.getRoute(),
           spoken: this.lastInputWasVoice,
-          is_playing: pState.isPlaying,
+          is_playing: listening,
           // Only ground answers in the episode when the user is actually listening to it.
           podcast_id: inEpisode ? pState.podcast.id : null,
           segment_id: inEpisode ? pState.activeSegment?.id || null : null,

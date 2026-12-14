@@ -91,15 +91,20 @@ const FALLBACK_ERRORS = new Set(["network", "service-not-allowed", "language-not
 const liveRecognizers = new Set();
 // Phones: the built-in recognizer often hears nothing on the 2nd+ use (one-mic-at-a-time, audio focus
 // after spoken replies). Recording + server transcription is reliable there, so phones always use it.
-const IS_PHONE =
+export const IS_PHONE =
   /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
   (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
 let sharedAudioCtx = null;
 /** Create/resume the analyser's AudioContext inside the tap, so phones don't keep it suspended. */
 function unlockAudioContext() {
   try {
+    // iPhone can leave a context "interrupted" (after calls, other audio, the mic) for good: start fresh.
+    if (sharedAudioCtx && sharedAudioCtx.state !== "running" && sharedAudioCtx.state !== "suspended") {
+      try { sharedAudioCtx.close(); } catch (_) {}
+      sharedAudioCtx = null;
+    }
     sharedAudioCtx = sharedAudioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume().catch(() => {});
+    if (sharedAudioCtx.state !== "running") sharedAudioCtx.resume().catch(() => {});
   } catch (_) {
     sharedAudioCtx = null;
   }
@@ -487,7 +492,7 @@ function startRecorder(cb) {
     try {
       if (!sharedAudioCtx) unlockAudioContext();
       const audioCtx = sharedAudioCtx;
-      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
+      if (audioCtx.state !== "running") await Promise.race([audioCtx.resume().catch(() => {}), sleep(400)]);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 1024;
       sourceNode = audioCtx.createMediaStreamSource(stream);
@@ -499,6 +504,8 @@ function startRecorder(cb) {
       let lastTick = t0;
       let loudMs = 0;
       let floor = Infinity; // quietest level heard: the room's background noise
+      let sawSignal = false;
+      let lastResumeTry = 0;
       const tick = () => {
         if (recorder.state !== "recording") return;
         analyser.getByteTimeDomainData(buf);
@@ -507,7 +514,14 @@ function startRecorder(cb) {
         const now = performance.now();
         const dt = Math.min(100, now - lastTick);
         lastTick = now;
-        levelWorks = true;
+        if (peak > 0) sawSignal = true;
+        // Only trust the level meter when it is really hearing the mic. If the phone has paused
+        // audio processing it reads flat zero, and we must not mistake that for silence.
+        levelWorks = audioCtx.state === "running" && sawSignal;
+        if (audioCtx.state !== "running" && now - lastResumeTry > 1000) {
+          lastResumeTry = now;
+          audioCtx.resume().catch(() => {});
+        }
         floor = Math.min(floor, Math.max(1, peak));
         const threshold = Math.min(30, Math.max(9, floor * 2.5));
         if (now - lastLevelAt > 60) {
@@ -525,7 +539,7 @@ function startRecorder(cb) {
             controller.stop();
             return;
           }
-        } else if (!spoke && now - t0 > 15000) {
+        } else if (levelWorks && !spoke && now - t0 > 15000) {
           controller.stop(); // nobody's talking: don't leave the mic open
           return;
         }

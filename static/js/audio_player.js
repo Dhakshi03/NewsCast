@@ -16,6 +16,12 @@ class SharedAudioPlayer {
     this.activeSentenceIndex = -1;
     this.listeners = new Set();
     this.lastSyncAt = 0;
+    // Where the listener really is. Phones sometimes reload or reset the audio on their own
+    // (e.g. when the mic switches on); we use this to put them back instead of restarting at 0:00.
+    this.knownTime = 0;
+    this.intendedJumpUntil = 0; // a seek the user asked for is in progress
+    this.audio.addEventListener("playing", () => this._guardAgainstReset());
+    this.audio.addEventListener("seeked", () => this._guardAgainstReset());
 
     this.audio.addEventListener("timeupdate", () => this._onTimeUpdate());
     this.audio.addEventListener("play", () => this._notify("playstate"));
@@ -24,6 +30,8 @@ class SharedAudioPlayer {
       this._notify("playstate");
     });
     this.audio.addEventListener("ended", () => {
+      this.knownTime = 0;
+      this._allowJump();
       this._persistProgress(true, true);
       this._notify("ended");
     });
@@ -33,8 +41,7 @@ class SharedAudioPlayer {
       const fallbackUrl = this.podcast?.audio_url;
       if (fallbackUrl && this.audio.src && this.audio.src.startsWith("blob:")) {
         console.warn("Blob playback failed, falling back to server stream:", this.audio.error);
-        this.audio.src = fallbackUrl;
-        this.audio.load();
+        this._swapSource(fallbackUrl, !this.audio.paused);
       } else if (this.audio.error) {
         showToast("Audio playback error. Try reloading the episode.");
       }
@@ -77,6 +84,13 @@ class SharedAudioPlayer {
   async loadPodcast(podcastOrId, autoPlay = true) {
     let data = typeof podcastOrId === "object" ? podcastOrId : null;
     const pid = typeof podcastOrId === "object" ? podcastOrId.id : Number(podcastOrId);
+
+    // Already loaded and working: don't reload it (that would restart it), just carry on.
+    if (this.podcast && Number(this.podcast.id) === pid && this.audio.src && !this.audio.error) {
+      if (autoPlay && this.audio.paused) await this.audio.play().catch(() => {});
+      this._notify("loaded");
+      return this.podcast;
+    }
 
     // 1. Always try local IndexedDB/OPFS first!
     let localRec = await getLocalPodcast(pid);
@@ -136,11 +150,13 @@ class SharedAudioPlayer {
           : "No audio source found for this episode."
       );
     }
+    const resumePos = localRec?.playback_position || 0;
+    this.knownTime = resumePos > 1 ? resumePos : 0;
+    this.intendedJumpUntil = performance.now() + 4000; // a new episode starts where it starts
     this.objectUrl = localAudioUrl || null;
     this.audio.src = chosenSrc;
     this.audio.load();
 
-    const resumePos = localRec?.playback_position || 0;
     const savedSpeed = localRec?.playback_speed || 1.0;
 
     this.audio.playbackRate = savedSpeed;
@@ -185,11 +201,37 @@ class SharedAudioPlayer {
     }
   }
 
+  /** Change the audio source but keep the listener's place (and playing state). */
+  _swapSource(url, keepPlaying) {
+    const at = this.knownTime;
+    this.audio.src = url;
+    this.audio.load();
+    const restore = () => {
+      this.audio.removeEventListener("loadedmetadata", restore);
+      if (at > 1) this.audio.currentTime = at;
+      if (keepPlaying) this.audio.play().catch(() => {});
+    };
+    this.audio.addEventListener("loadedmetadata", restore);
+  }
+
+  /** Undo a jump back to the start that nobody asked for. */
+  _guardAgainstReset() {
+    if (performance.now() < this.intendedJumpUntil) return;
+    const t = this.audio.currentTime || 0;
+    if (this.knownTime > 5 && t < 1.5 && !this.audio.ended) {
+      console.warn(`Audio jumped to ${t.toFixed(1)}s on its own; returning to ${this.knownTime.toFixed(1)}s`);
+      this.audio.currentTime = this.knownTime;
+    }
+  }
+
+  _allowJump() {
+    this.intendedJumpUntil = performance.now() + 1500;
+  }
+
   play() {
     if (!this.podcast) return;
     if ((!this.audio.src || this.audio.error) && this.podcast.audio_url) {
-      this.audio.src = this.podcast.audio_url;
-      this.audio.load();
+      this._swapSource(this.podcast.audio_url, false);
     }
     return this.audio.play().catch((err) => {
       console.error("Audio play() failed:", err);
@@ -198,6 +240,7 @@ class SharedAudioPlayer {
   }
 
   pause() {
+    this.userPausedAt = performance.now(); // the listener (or a command) chose to pause
     this.audio.pause();
   }
 
@@ -214,6 +257,8 @@ class SharedAudioPlayer {
     if (!this.podcast) return;
     const dur = this.audio.duration || this.podcast.actual_duration_seconds || 0;
     const target = Math.max(0, Math.min(dur || seconds, seconds));
+    this._allowJump();
+    this.knownTime = target;
     this.audio.currentTime = target;
     this._syncIndicesForTime(target);
     this._notify("seek");
@@ -287,6 +332,13 @@ class SharedAudioPlayer {
   }
 
   _onTimeUpdate() {
+    const t = this.audio.currentTime || 0;
+    if (t >= 1.5 || performance.now() < this.intendedJumpUntil || this.knownTime <= 5) {
+      this.knownTime = t;
+    } else if (!this.audio.ended) {
+      this._guardAgainstReset();
+      return;
+    }
     const prevSeg = this.activeSegmentIndex;
     const prevSent = this.activeSentenceIndex;
     this._syncIndicesForTime(this.audio.currentTime || 0);
