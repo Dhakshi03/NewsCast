@@ -1,12 +1,13 @@
 import re
 from pathlib import Path
 from flask import Blueprint, Response, current_app, jsonify, request, send_file
+from backend.usage import daily_limit
 from backend.auth import get_current_user, login_required
 from backend.extensions import db
 from backend.models import ListeningHistory, Podcast
 from backend.preferences import AVAILABLE_VOICES
 from backend.services.audio_store import episode_audio_path
-from backend.services.podcast_sync import rebuild_episode_audio, refresh_episode_names, serialize_podcast, start_daily_podcast_job
+from backend.services.podcast_sync import expire_stalled_jobs, rebuild_episode_audio, refresh_episode_names, serialize_podcast, start_daily_podcast_job
 from backend.services.tts_service import synthesize_preview_clip
 
 podcasts_bp = Blueprint("podcasts", __name__, url_prefix="/api")
@@ -42,6 +43,7 @@ def preview_voice():
 
 @podcasts_bp.route("/podcasts/generate", methods=["POST"])
 @login_required
+@daily_limit("episodes")
 def generate_podcast():
     user = get_current_user()
     data = request.get_json(silent=True) or {}
@@ -91,6 +93,8 @@ def list_podcasts():
         .limit(40)
         .all()
     )
+    if expire_stalled_jobs(user.id):
+        podcasts = Podcast.query.filter_by(user_id=user.id).order_by(Podcast.created_at.desc()).limit(40).all()
     try:
         refresh_episode_names(podcasts)
     except Exception as exc:  # noqa: BLE001 - names are cosmetic; never break the list
@@ -125,7 +129,24 @@ def get_podcast(podcast_id: int):
     podcast = db.session.get(Podcast, podcast_id)
     if not podcast or podcast.user_id != user.id:
         return jsonify({"error": "Podcast not found"}), 404
+    if podcast.status in ("pending", "processing") and expire_stalled_jobs(user.id):
+        db.session.refresh(podcast)
     return jsonify({"podcast": serialize_podcast(podcast, include_details=True)})
+
+
+@podcasts_bp.route("/podcasts/active", methods=["GET"])
+@login_required
+def get_active_podcast():
+    """The episode being made right now, so the app can show live progress while it waits."""
+    user = get_current_user()
+    expire_stalled_jobs(user.id)
+    podcast = (
+        Podcast.query.filter_by(user_id=user.id)
+        .filter(Podcast.status.in_(["pending", "processing"]))
+        .order_by(Podcast.created_at.desc())
+        .first()
+    )
+    return jsonify({"podcast": serialize_podcast(podcast) if podcast else None})
 
 
 @podcasts_bp.route("/podcasts/<int:podcast_id>/segments", methods=["GET"])

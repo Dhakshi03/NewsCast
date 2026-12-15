@@ -138,6 +138,31 @@ def _persist_segments_and_sentences(podcast: Podcast, timed_segments: list[dict]
     podcast.script_text = "\n\n".join(full_script_parts)
 
 
+# The server gives an episode up to 5 minutes (vercel.json maxDuration). Anything still
+# "generating" well after that was cut off and will never finish.
+STALLED_AFTER = timedelta(minutes=7)
+
+
+def expire_stalled_jobs(user_id: int) -> int:
+    cutoff = datetime.now(timezone.utc) - STALLED_AFTER
+    stalled = (
+        Podcast.query.filter_by(user_id=user_id)
+        .filter(Podcast.status.in_(["pending", "processing"]))
+        .all()
+    )
+    count = 0
+    for p in stalled:
+        created = p.created_at if p.created_at.tzinfo else p.created_at.replace(tzinfo=timezone.utc)
+        if created < cutoff:
+            p.status = "failed"
+            p.progress_stage = "Timed out"
+            p.error_message = "This episode took too long and was stopped. Try again, or pick a shorter length."
+            count += 1
+    if count:
+        db.session.commit()
+    return count
+
+
 def refresh_episode_names(podcasts: list[Podcast]) -> None:
     """Give older episodes (named 'Newscast Daily Briefing — …' etc.) a name from what they cover."""
     changed = False
@@ -357,20 +382,7 @@ def start_daily_podcast_job(
     selected_voice = (voice or prefs.get("preferred_voice") or "en-US-AndrewNeural").strip()
     fingerprint = build_generation_fingerprint(user_id, prefs, dur, selected_voice)
 
-    # Mark stale stuck jobs (> 3 minutes in pending/processing) as failed
-    stale_cutoff = datetime.now(timezone.utc) - timedelta(minutes=3)
-    stale_jobs = (
-        Podcast.query.filter_by(user_id=user_id)
-        .filter(Podcast.status.in_(["pending", "processing"]))
-        .filter(Podcast.created_at < stale_cutoff)
-        .all()
-    )
-    if stale_jobs:
-        for sj in stale_jobs:
-            sj.status = "failed"
-            sj.progress_stage = "Timed out"
-            sj.error_message = "Generation timed out or server restarted before completion."
-        db.session.commit()
+    expire_stalled_jobs(user_id)
 
     if not force and not cluster_ids:
         recent_cutoff = datetime.now(timezone.utc) - timedelta(minutes=25)

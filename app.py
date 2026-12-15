@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
@@ -10,6 +11,7 @@ from backend.routes.news import news_bp
 from backend.routes.podcasts import podcasts_bp
 from backend.routes.deep_dives import deep_dives_bp
 from backend.routes.assistant import assistant_bp
+from backend.routes.profile import profile_bp
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -42,10 +44,20 @@ def create_app(test_config: dict | None = None) -> Flask:
     app.register_blueprint(podcasts_bp)
     app.register_blueprint(deep_dives_bp)
     app.register_blueprint(assistant_bp)
+    app.register_blueprint(profile_bp)
 
     with app.app_context():
         import backend.models  # noqa: F401
-        db.create_all()
+        # Several server instances can start at once after a deploy; if two try to create a new
+        # table together, one loses the race. The table exists either way, so check again and carry on.
+        for attempt in range(3):
+            try:
+                db.create_all()
+                break
+            except Exception as exc:  # noqa: BLE001
+                db.session.rollback()
+                print(f"[startup] create_all attempt {attempt + 1} failed: {type(exc).__name__}")
+                time.sleep(0.5)
 
     @app.route("/api/health", methods=["GET"])
     def health():

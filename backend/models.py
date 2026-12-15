@@ -149,6 +149,19 @@ class Podcast(db.Model):
     sentences = db.relationship("TranscriptSentence", backref="podcast", lazy=True, order_by="TranscriptSentence.sentence_index", cascade="all, delete-orphan")
 
 
+class UsageCounter(db.Model):
+    """How many AI requests of one kind a user made on one (UTC) day, for daily limits."""
+
+    __tablename__ = "usage_counters"
+    __table_args__ = (db.UniqueConstraint("user_id", "day", "kind", name="uq_usage_user_day_kind"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    day = db.Column(db.Date, nullable=False)
+    kind = db.Column(db.String(20), nullable=False)
+    count = db.Column(db.Integer, nullable=False, default=0)
+
+
 class PodcastAudio(db.Model):
     """The episode's MP3, kept in the database so every server instance can serve it
     (serverless instances each have their own temporary disk)."""

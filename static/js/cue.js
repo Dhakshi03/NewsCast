@@ -140,6 +140,14 @@ class CueAgent {
     this.renderFeed();
   }
 
+  setSpeakReplies(on) {
+    this.speakReplies = Boolean(on);
+    localStorage.setItem(LS_SPEAK, this.speakReplies ? "1" : "0");
+    const box = this.root?.querySelector("#cue-speak-toggle");
+    if (box) box.checked = this.speakReplies;
+    if (!this.speakReplies) window.speechSynthesis?.cancel();
+  }
+
   autosize() {
     const el = this.input;
     if (!el) return;

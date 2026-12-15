@@ -1,6 +1,7 @@
 from datetime import date
 
 from flask import Blueprint, jsonify, request
+from backend.usage import daily_limit
 from backend.auth import get_current_user, login_required
 from backend.preferences import AVAILABLE_VOICES, get_or_create_preference, serialize_preferences
 from backend.services.assistant_service import answer_contextual_question
@@ -15,6 +16,7 @@ assistant_bp = Blueprint("assistant", __name__, url_prefix="/api/assistant")
 
 @assistant_bp.route("/ask", methods=["POST"])
 @login_required
+@daily_limit("cue")
 def ask():
     user = get_current_user()
     data = request.get_json(silent=True) or {}
@@ -35,6 +37,7 @@ def ask():
 
 @assistant_bp.route("/voice-command", methods=["POST"])
 @login_required
+@daily_limit("cue")
 def voice_command():
     user = get_current_user()
     data = request.get_json(silent=True) or {}
@@ -59,6 +62,7 @@ def voice_command():
 
 @assistant_bp.route("/cue", methods=["POST"])
 @login_required
+@daily_limit("cue")
 def hey_cue():
     user = get_current_user()
     data = request.get_json(silent=True) or {}
@@ -112,6 +116,7 @@ def hey_cue():
 
 @assistant_bp.route("/transcribe", methods=["POST"])
 @login_required
+@daily_limit("voice")
 def transcribe():
     audio = request.files.get("audio")
     if not audio:

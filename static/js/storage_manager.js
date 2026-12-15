@@ -21,80 +21,52 @@ function formatBytes(bytes) {
 
 export async function renderStorageManagementSection(container, onRefresh) {
   const stats = await getStorageStats();
-  const availText =
-    stats.quota && stats.usage !== null
-      ? `${formatBytes(stats.quota - stats.usage)} available (of ${formatBytes(stats.quota)})`
-      : "Browser estimate unavailable";
+  const freeText =
+    stats.quota && stats.usage !== null ? `${formatBytes(stats.quota - stats.usage)} free` : "";
 
   const rowsHtml = stats.episodes.length
     ? stats.episodes
         .map(
           (ep) => `
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; padding:0.65rem 0; border-bottom:1px solid var(--border); flex-wrap:wrap;">
-            <div>
-              <div style="font-weight:600; font-size:0.9rem;">${escapeHtml(ep.title)}</div>
-              <div style="font-size:0.78rem; color:var(--text-secondary);">
-                ${formatBytes(ep.audio_size_bytes || 0)} · Backend: ${escapeHtml((ep.audio_storage_backend || "indexeddb").toUpperCase())}
-              </div>
+          <div class="dl-row">
+            <div class="dl-info">
+              <div class="dl-title">${escapeHtml(ep.title)}</div>
+              <div class="dl-meta">${formatBytes(ep.audio_size_bytes || 0)}</div>
             </div>
-            <div style="display:flex; gap:0.45rem;">
-              <button class="btn btn-secondary btn-sm st-export-btn" data-id="${ep.id}" data-title="${escapeHtml(ep.title)}">Export MP3</button>
-              <button class="btn btn-danger btn-sm st-delete-btn" data-id="${ep.id}" data-title="${escapeHtml(ep.title)}">Delete</button>
+            <div class="dl-actions">
+              <button class="btn btn-secondary btn-sm st-export-btn" data-id="${ep.id}" data-title="${escapeHtml(ep.title)}" aria-label="Save ${escapeHtml(ep.title)} as an MP3 file">Save MP3</button>
+              <button class="btn btn-ghost btn-sm st-delete-btn" data-id="${ep.id}" data-title="${escapeHtml(ep.title)}" aria-label="Remove ${escapeHtml(ep.title)} from this device">Remove</button>
             </div>
           </div>
         `
         )
         .join("")
-    : `<p style="color:var(--text-secondary); font-size:0.88rem;">No episodes stored locally on this device yet.</p>`;
+    : `<p class="dl-empty">Nothing downloaded yet. Episodes you play are saved here automatically so they work offline.</p>`;
 
   container.innerHTML = `
-    <div class="card">
-      <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.75rem; margin-bottom:1rem;">
-        <div>
-          <h3>Local Storage & Offline Library</h3>
-          <p style="color:var(--text-secondary); font-size:0.86rem; margin:0;">
-            Episodes are stored locally on this device using IndexedDB${stats.opfsSupported ? " + OPFS" : ""}. Storage is device-specific; clearing browser site data removes local audio unless exported.
-          </p>
-        </div>
-        <button id="st-persist-btn" class="btn btn-secondary btn-sm">
-          ${stats.persisted ? "✓ Persistent Storage Enabled" : "Request Persistent Storage"}
-        </button>
-      </div>
-
-      <div class="grid-3" style="margin-bottom:1.15rem;">
-        <div class="card" style="background:#121620;">
-          <div style="font-size:0.78rem; color:var(--text-secondary);">Saved Episodes</div>
-          <div style="font-size:1.5rem; font-weight:700;">${stats.episodeCount}</div>
-        </div>
-        <div class="card" style="background:#121620;">
-          <div style="font-size:0.78rem; color:var(--text-secondary);">Audio Storage Used</div>
-          <div style="font-size:1.5rem; font-weight:700;">${formatBytes(stats.audioBytes)}</div>
-        </div>
-        <div class="card" style="background:#121620;">
-          <div style="font-size:0.78rem; color:var(--text-secondary);">Device Quota</div>
-          <div style="font-size:0.98rem; font-weight:600; margin-top:0.35rem;">${escapeHtml(availText)}</div>
-        </div>
-      </div>
-
-      <div style="margin-bottom:1rem;">${rowsHtml}</div>
-
-      ${
-        stats.episodeCount > 0
-          ? `<button id="st-clear-all-btn" class="btn btn-danger btn-sm">Clear All Downloaded Content</button>`
-          : ""
-      }
-    </div>
+    <p class="dl-intro">
+      Episodes you play are kept on this device so they work without internet.
+      ${stats.episodeCount ? `<strong>${stats.episodeCount}</strong> saved · ${formatBytes(stats.audioBytes)}${freeText ? ` · ${escapeHtml(freeText)}` : ""}` : ""}
+    </p>
+    ${
+      stats.persisted
+        ? `<p class="dl-note">✓ Your browser will keep these downloads.</p>`
+        : `<div class="dl-note">Your browser may clear downloads when space runs low.
+             <button id="st-persist-btn" class="btn btn-secondary btn-sm">Keep my downloads</button></div>`
+    }
+    <div class="dl-list">${rowsHtml}</div>
+    ${stats.episodeCount > 0 ? `<button id="st-clear-all-btn" class="btn btn-ghost btn-sm dl-clear">Remove all downloads</button>` : ""}
   `;
 
   container.querySelector("#st-persist-btn")?.addEventListener("click", async () => {
     const res = await requestPersistentStorage();
     if (!res.supported) {
-      showToast("Persistent storage API is not supported in this browser");
+      showToast("This browser decides on its own when to clear downloads");
     } else if (res.granted) {
-      showToast("Persistent storage granted by browser");
+      showToast("Done. Your browser will keep your downloads.");
       onRefresh?.();
     } else {
-      showToast("Browser declined automatic persistence; export important MP3s anytime");
+      showToast("Your browser said no. Use Save MP3 to keep an episode for good.");
     }
   });
 
@@ -108,26 +80,26 @@ export async function renderStorageManagementSection(container, onRefresh) {
   container.querySelectorAll(".st-delete-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const ok = await showConfirmModal(
-        "Confirm Delete Episode",
-        `Delete "${btn.dataset.title}" from local device storage?`,
-        "Delete Episode"
+        "Remove download?",
+        `Remove "${btn.dataset.title}" from this device? It stays in your Library and downloads again when you play it.`,
+        "Remove"
       );
       if (!ok) return;
       await deleteLocalPodcast(Number(btn.dataset.id));
-      showToast("Episode deleted from local storage");
+      showToast("Removed from this device");
       onRefresh?.();
     });
   });
 
   container.querySelector("#st-clear-all-btn")?.addEventListener("click", async () => {
     const ok = await showConfirmModal(
-      "Clear All Downloaded Podcasts",
-      `This will delete all ${stats.episodeCount} locally saved episode(s) and audio files from this device. Continue?`,
-      "Clear All"
+      "Remove all downloads?",
+      `Remove all ${stats.episodeCount} downloaded episode(s) from this device? They stay in your Library and download again when played.`,
+      "Remove all"
     );
     if (!ok) return;
     await clearAllLocalPodcasts();
-    showToast("Cleared all locally stored podcasts");
+    showToast("All downloads removed from this device");
     onRefresh?.();
   });
 }

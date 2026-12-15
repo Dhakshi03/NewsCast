@@ -55,6 +55,7 @@ class SharedAudioPlayer {
 
   _notify(event = "update") {
     const state = this.getState();
+    this._updateMediaSession(event, state);
     this._updateMiniPlayer(state);
     for (const fn of this.listeners) {
       try {
@@ -280,6 +281,69 @@ class SharedAudioPlayer {
     if (!segs.length) return;
     const nextIdx = Math.min(segs.length - 1, this.activeSegmentIndex + 1);
     this.seek(segs[nextIdx].start_time || 0);
+  }
+
+  /* ---------- Lock screen, Control Centre, AirPods and car controls ---------- */
+  _setupMediaSession() {
+    const ms = navigator.mediaSession;
+    if (!ms || this._mediaSessionReady) return;
+    this._mediaSessionReady = true;
+    const handlers = {
+      play: () => this.play(),
+      pause: () => this.pause(),
+      seekbackward: (d) => this.seekRelative(-(d?.seekOffset || 15)),
+      seekforward: (d) => this.seekRelative(d?.seekOffset || 15),
+      previoustrack: () => this.prevStory(),
+      nexttrack: () => this.nextStory(),
+      seekto: (d) => {
+        if (typeof d?.seekTime === "number") this.seek(d.seekTime);
+      },
+    };
+    for (const [action, fn] of Object.entries(handlers)) {
+      try {
+        ms.setActionHandler(action, fn);
+      } catch (_) {} // not every browser supports every action
+    }
+  }
+
+  _updateMediaSession(event, state) {
+    const ms = navigator.mediaSession;
+    if (!ms || !this.podcast) return;
+    this._setupMediaSession();
+    {
+      const seg = state.activeSegment;
+      const story = seg && (seg.segment_type || "story") === "story" ? seg.headline || "" : "";
+      const title = this.podcast.title || "Newscast";
+      if (typeof MediaMetadata !== "undefined" && (this._mediaTitle !== title || this._mediaStory !== story)) {
+        this._mediaTitle = title;
+        this._mediaStory = story;
+        ms.metadata = new MediaMetadata({
+          title,
+          artist: story || "Newscast",
+          album: "Newscast",
+          artwork: [
+            { src: "/static/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+            { src: "/static/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+          ],
+        });
+      }
+    }
+    if (event === "playstate" || event === "loaded") ms.playbackState = state.isPlaying ? "playing" : "paused";
+    // Keep the lock-screen progress bar right (often enough, not on every tick).
+    const now = performance.now();
+    if (ms.setPositionState && (event !== "timeupdate" || now - (this._lastPositionAt || 0) > 5000)) {
+      const duration = Number(this.audio.duration);
+      if (Number.isFinite(duration) && duration > 0) {
+        this._lastPositionAt = now;
+        try {
+          ms.setPositionState({
+            duration,
+            playbackRate: this.audio.playbackRate || 1,
+            position: Math.min(duration, Math.max(0, this.audio.currentTime || 0)),
+          });
+        } catch (_) {}
+      }
+    }
   }
 
   prevStory() {

@@ -1,4 +1,5 @@
 from flask import Blueprint, jsonify, request
+from backend.usage import daily_limit
 from backend.auth import get_current_user, login_required
 from backend.extensions import db
 from backend.models import AssistantConversation, DeepDiveSession
@@ -15,6 +16,7 @@ deep_dives_bp = Blueprint("deep_dives", __name__, url_prefix="/api/deep-dives")
 
 @deep_dives_bp.route("", methods=["POST"])
 @login_required
+@daily_limit("research")
 def create_deep_dive():
     user = get_current_user()
     data = request.get_json(silent=True) or {}
@@ -71,6 +73,7 @@ def get_deep_dive(session_id: int):
 
 @deep_dives_bp.route("/<int:session_id>/article", methods=["POST"])
 @login_required
+@daily_limit("research")
 def build_deep_dive_article(session_id: int):
     user = get_current_user()
     session_obj = db.session.get(DeepDiveSession, session_id)
@@ -88,6 +91,7 @@ def build_deep_dive_article(session_id: int):
 
 @deep_dives_bp.route("/<int:session_id>/podcast", methods=["POST"])
 @login_required
+@daily_limit("episodes")
 def build_deep_dive_podcast(session_id: int):
     user = get_current_user()
     session_obj = db.session.get(DeepDiveSession, session_id)
@@ -114,6 +118,7 @@ def build_deep_dive_podcast(session_id: int):
 
 @deep_dives_bp.route("/<int:session_id>/both", methods=["POST"])
 @login_required
+@daily_limit("episodes")
 def build_deep_dive_both(session_id: int):
     user = get_current_user()
     session_obj = db.session.get(DeepDiveSession, session_id)
@@ -138,6 +143,7 @@ def build_deep_dive_both(session_id: int):
 
 @deep_dives_bp.route("/<int:session_id>/ask", methods=["POST"])
 @login_required
+@daily_limit("cue")
 def ask_followup(session_id: int):
     user = get_current_user()
     session_obj = db.session.get(DeepDiveSession, session_id)
